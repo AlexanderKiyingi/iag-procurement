@@ -1,0 +1,188 @@
+package repo
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// ErrNoFXRate means a requisition or PO is in a currency other than the
+// platform base and no rate to base is on file, so its budget impact cannot be
+// computed. Approval refuses rather than guessing 1:1 (a USD amount booked as
+// the same number of UGX under-reserves the envelope ~3,700×).
+var ErrNoFXRate = fmt.Errorf("%w: no exchange rate to base currency", ErrInvalidArgument)
+
+// BaseCurrency is the platform reporting currency for budget envelopes.
+// Empty budgets.currency means this base. Override with PROCUREMENT_BASE_CURRENCY.
+func BaseCurrency() string {
+	if v := strings.TrimSpace(os.Getenv("PROCUREMENT_BASE_CURRENCY")); v != "" {
+		return strings.ToUpper(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("BASE_CURRENCY")); v != "" {
+		return strings.ToUpper(v)
+	}
+	return "UGX"
+}
+
+// currencyOrBase returns the trimmed, upper-cased currency, or the base
+// currency when blank. Requisitions and POs no longer default to USD.
+func currencyOrBase(currency string) string {
+	if c := strings.ToUpper(strings.TrimSpace(currency)); c != "" {
+		return c
+	}
+	return BaseCurrency()
+}
+
+// LookupFXRateToBase returns the rate to multiply a transactional amount by to
+// get base currency, and whether one is known. Base or blank currency → (1, true).
+func (p *Procurement) LookupFXRateToBase(ctx context.Context, currency string) (float64, bool, error) {
+	return p.lookupFXRateToBase(ctx, nil, currency)
+}
+
+func (p *Procurement) lookupFXRateToBase(ctx context.Context, tx pgx.Tx, currency string) (float64, bool, error) {
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+	base := BaseCurrency()
+	if currency == "" || currency == base {
+		return 1, true, nil
+	}
+	q := `
+		SELECT rate::float8 FROM fx_rates
+		WHERE currency = $1 AND base_currency = $2 AND as_of_date <= $3::date
+		ORDER BY as_of_date DESC LIMIT 1`
+	var rate float64
+	var err error
+	asOf := time.Now().UTC().Format("2006-01-02")
+	if tx != nil {
+		err = tx.QueryRow(ctx, q, currency, base, asOf).Scan(&rate)
+	} else {
+		err = p.pool.QueryRow(ctx, q, currency, base, asOf).Scan(&rate)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	if rate <= 0 {
+		return 0, false, nil
+	}
+	return rate, true, nil
+}
+
+// stampedBaseAmount converts amount to base for the row in table (requisitions
+// or purchase_orders). The first call that reserves budget (stamp=true) looks
+// the rate up, refuses when none is on file, and freezes it on the row; every
+// later call (releases, liquidation) reuses the frozen rate so a reversal always
+// matches the reservation. A release against a row that was never stamped
+// (nothing was reserved at a known rate) falls back to the current rate, or 1
+// with a log line when none exists, because refusing a release would strand
+// the reservation.
+func (p *Procurement) stampedBaseAmount(ctx context.Context, tx pgx.Tx, table, id string, amount float64, stamp bool) (float64, error) {
+	if table != "requisitions" && table != "purchase_orders" {
+		return 0, fmt.Errorf("stampedBaseAmount: unsupported table %q", table)
+	}
+	var currency string
+	var rate float64
+	var stamped bool
+	err := tx.QueryRow(ctx, `
+		SELECT COALESCE(currency, ''), COALESCE(fx_rate_to_base, 1), fx_rate_stamped_at IS NOT NULL
+		FROM `+table+` WHERE id = $1`, id).Scan(&currency, &rate, &stamped)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return amount, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if stamped && rate > 0 {
+		return toBaseAmount(amount, rate), nil
+	}
+	looked, ok, err := p.lookupFXRateToBase(ctx, tx, currency)
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		if stamp {
+			return 0, fmt.Errorf("%w: %s→%s for %s %s; add one with POST /api/v1/fx-rates",
+				ErrNoFXRate, currencyOrBase(currency), BaseCurrency(), strings.TrimSuffix(table, "s"), id)
+		}
+		log.Printf("procurement: releasing %s %s (%s) with no stamped or current FX rate; using 1", table, id, currency)
+		looked = 1
+	}
+	if stamp {
+		if _, err := tx.Exec(ctx, `
+			UPDATE `+table+` SET fx_rate_to_base = $2, fx_rate_stamped_at = NOW() WHERE id = $1`,
+			id, looked); err != nil {
+			return 0, err
+		}
+	}
+	return toBaseAmount(amount, looked), nil
+}
+
+// UpsertFXRate stores a rate for commitment conversion.
+func (p *Procurement) UpsertFXRate(ctx context.Context, currency, base string, rate float64, asOf time.Time) error {
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+	base = strings.ToUpper(strings.TrimSpace(base))
+	if base == "" {
+		base = BaseCurrency()
+	}
+	if currency == "" || rate <= 0 {
+		return fmt.Errorf("%w: currency and a positive rate are required", ErrInvalidArgument)
+	}
+	if currency == base {
+		return fmt.Errorf("%w: currency equals base currency %s", ErrInvalidArgument, base)
+	}
+	if asOf.IsZero() {
+		asOf = time.Now().UTC()
+	}
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO fx_rates (currency, base_currency, rate, as_of_date)
+		VALUES ($1, $2, $3, $4::date)
+		ON CONFLICT (currency, base_currency, as_of_date) DO UPDATE SET rate = EXCLUDED.rate`,
+		currency, base, rate, asOf.Format("2006-01-02"),
+	)
+	return err
+}
+
+// FXRate is one stored conversion rate.
+type FXRate struct {
+	Currency     string  `json:"currency"`
+	BaseCurrency string  `json:"baseCurrency"`
+	Rate         float64 `json:"rate"`
+	AsOfDate     string  `json:"asOfDate"`
+}
+
+// ListFXRates returns stored rates, newest first.
+func (p *Procurement) ListFXRates(ctx context.Context, limit int) ([]FXRate, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT currency, base_currency, rate::float8, to_char(as_of_date, 'YYYY-MM-DD')
+		FROM fx_rates ORDER BY as_of_date DESC, currency LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []FXRate{}
+	for rows.Next() {
+		var r FXRate
+		if err := rows.Scan(&r.Currency, &r.BaseCurrency, &r.Rate, &r.AsOfDate); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func toBaseAmount(amount, rate float64) float64 {
+	if rate <= 0 {
+		rate = 1
+	}
+	return amount * rate
+}

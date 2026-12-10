@@ -93,7 +93,7 @@ func receivingFixture(t *testing.T, p *Procurement, ctx context.Context, poTotal
 	if err != nil {
 		t.Fatalf("budget: %v", err)
 	}
-	po, err := p.CreatePurchaseOrder(ctx, vendor.ID, "PO", "USD", budget.ID, "", nil,
+	po, err := p.CreatePurchaseOrder(ctx, vendor.ID, "PO", "", budget.ID, "", nil,
 		[]models.PoLine{{ItemID: item.ID, Qty: 1, Price: poTotal}}, actor)
 	if err != nil {
 		t.Fatalf("po: %v", err)
@@ -257,7 +257,7 @@ func TestFormFieldsRoundTripOnRequisitionContractAndLinks(t *testing.T) {
 	actor := "tester-" + uuid.NewString()
 	vendorID, itemID, budgetID, _ := receivingFixture(t, p, ctx, 100)
 
-	req, err := p.CreateRequisition(ctx, "Notes test", "Ops", actor, "Medium", "", nil, 50, "USD", budgetID, "urgent: line down", actor)
+	req, err := p.CreateRequisition(ctx, "Notes test", "Ops", actor, "Medium", "", nil, 50, "", budgetID, "urgent: line down", actor)
 	if err != nil {
 		t.Fatalf("requisition: %v", err)
 	}
@@ -290,7 +290,7 @@ func TestFormFieldsRoundTripOnRequisitionContractAndLinks(t *testing.T) {
 	}
 
 	// PO raised for the requisition returns the link, and PATCH can clear it.
-	po, err := p.CreatePurchaseOrder(ctx, vendorID, "Linked PO", "USD", budgetID, req.ID, nil,
+	po, err := p.CreatePurchaseOrder(ctx, vendorID, "Linked PO", "", budgetID, req.ID, nil,
 		[]models.PoLine{{ItemID: itemID, Qty: 1, Price: 50}}, actor)
 	if err != nil {
 		t.Fatalf("po: %v", err)
@@ -418,7 +418,7 @@ func TestPresentAndEmptyClearsEveryDate(t *testing.T) {
 	keep := &day
 
 	// requisitions.needed_by
-	req, err := p.CreateRequisition(ctx, "Clear dates", "Ops", actor, "Medium", "", &day, 50, "USD", budgetID, "", actor)
+	req, err := p.CreateRequisition(ctx, "Clear dates", "Ops", actor, "Medium", "", &day, 50, "", budgetID, "", actor)
 	if err != nil {
 		t.Fatalf("requisition: %v", err)
 	}
@@ -454,7 +454,7 @@ func TestPresentAndEmptyClearsEveryDate(t *testing.T) {
 	}
 
 	// purchase_orders.expected_date
-	po, err := p.CreatePurchaseOrder(ctx, vendorID, "Clear dates", "USD", budgetID, "", &day,
+	po, err := p.CreatePurchaseOrder(ctx, vendorID, "Clear dates", "", budgetID, "", &day,
 		[]models.PoLine{{ItemID: itemID, Qty: 1, Price: 10}}, actor)
 	if err != nil {
 		t.Fatalf("po: %v", err)

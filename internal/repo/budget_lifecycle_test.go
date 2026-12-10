@@ -61,7 +61,7 @@ func TestBudgetLifecycle(t *testing.T) {
 	}
 
 	// 1) Approve a requisition for 600 -> pre-encumbered.
-	req, err := p.CreateRequisition(ctx, "Req", "Ops", requester, "Medium", "", nil, 600, "USD", budget.ID, "", requester)
+	req, err := p.CreateRequisition(ctx, "Req", "Ops", requester, "Medium", "", nil, 600, "", budget.ID, "", requester)
 	if err != nil {
 		t.Fatalf("requisition: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestBudgetLifecycle(t *testing.T) {
 	}
 
 	// 2) Raise a PO for 600 against the requisition -> pre liquidated, firm committed.
-	po, err := p.CreatePurchaseOrder(ctx, vendor.ID, "PO", "USD", budget.ID, req.ID, nil,
+	po, err := p.CreatePurchaseOrder(ctx, vendor.ID, "PO", "", budget.ID, req.ID, nil,
 		[]models.PoLine{{ItemID: item.ID, Qty: 1, Price: 600}}, approver)
 	if err != nil {
 		t.Fatalf("po: %v", err)
@@ -105,7 +105,7 @@ func TestBudgetLifecycle(t *testing.T) {
 	}
 
 	// 5) Over-budget approval is refused (available is 400, request is 600).
-	req2, err := p.CreateRequisition(ctx, "Req2", "Ops", requester, "Medium", "", nil, 600, "USD", budget.ID, "", requester)
+	req2, err := p.CreateRequisition(ctx, "Req2", "Ops", requester, "Medium", "", nil, 600, "", budget.ID, "", requester)
 	if err != nil {
 		t.Fatalf("requisition2: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestBudgetLifecycle(t *testing.T) {
 	}
 
 	// 6) Self-approval is refused.
-	req3, err := p.CreateRequisition(ctx, "Req3", "Ops", requester, "Medium", "", nil, 100, "USD", budget.ID, "", requester)
+	req3, err := p.CreateRequisition(ctx, "Req3", "Ops", requester, "Medium", "", nil, 100, "", budget.ID, "", requester)
 	if err != nil {
 		t.Fatalf("requisition3: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestBudgetLifecycle(t *testing.T) {
 	}
 
 	// 7) Approve a 200 requisition (pre=200), then lapse the period -> pre/committed cleared.
-	req4, err := p.CreateRequisition(ctx, "Req4", "Ops", requester, "Medium", "", nil, 200, "USD", budget.ID, "", requester)
+	req4, err := p.CreateRequisition(ctx, "Req4", "Ops", requester, "Medium", "", nil, 200, "", budget.ID, "", requester)
 	if err != nil {
 		t.Fatalf("requisition4: %v", err)
 	}

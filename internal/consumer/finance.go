@@ -3,6 +3,7 @@ package consumer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"strconv"
 	"strings"
@@ -17,7 +18,7 @@ import (
 // the settlement back onto the originating invoice + PO so its read model stops
 // showing a stale "Not Issued" / "Pending Approval" state.
 const (
-	financePaymentMade   = "finance.payment.made"
+	financePaymentMade    = "finance.payment.made"
 	financeBudgetUpserted = "finance.budget.upserted"
 )
 
@@ -100,6 +101,8 @@ type budgetUpsertedData struct {
 	Amount         string `json:"amount"`
 	CostCenterID   string `json:"costCenterId"`
 	CostCenterCode string `json:"costCenterCode"`
+	BudgetID       string `json:"budgetId"` // finance budgets.id (contract v2)
+	Version        int64  `json:"version"`  // finance budgets.version; 0 = older sender
 }
 
 func (c *Finance) handle(ctx context.Context, raw []byte) error {
@@ -188,11 +191,19 @@ func (c *Finance) handleBudgetUpserted(ctx context.Context, env financeEnvelope)
 		ccKey = "_"
 	}
 	code := "FIN:" + entity + ":" + period + ":" + account + ":" + ccKey
-	b, err := c.repo.UpsertBudgetFromFinance(ctx, code, period, amount, cc)
+	b, err := c.repo.UpsertBudgetFromFinance(ctx, repo.FinancePlanLine{
+		Code: code, Period: period, Amount: amount, Dept: cc,
+		Account: account, EntityID: entity, Version: d.Version,
+	})
+	if errors.Is(err, repo.ErrStaleFinanceBudget) {
+		log.Printf("procurement: ignoring stale finance budget code=%s: %v", code, err)
+		return c.repo.MarkEventProcessed(ctx, env.ID)
+	}
 	if err != nil {
 		return err
 	}
-	log.Printf("procurement: mirrored finance budget code=%s dept=%s allocated=%.2f id=%s", code, cc, amount, b.ID)
+	log.Printf("procurement: mirrored finance budget code=%s dept=%s plan=%.2f allocated=%.2f v%d id=%s",
+		code, cc, amount, b.Allocated, d.Version, b.ID)
 	if env.ID != "" {
 		return c.repo.MarkEventProcessed(ctx, env.ID)
 	}

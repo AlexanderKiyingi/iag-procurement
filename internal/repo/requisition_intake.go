@@ -50,9 +50,7 @@ func (p *Procurement) ImportProcurementRequest(
 		return nil, ErrProcurementRequestExists
 	}
 
-	if currency == "" {
-		currency = "USD"
-	}
+	currency = currencyOrBase(currency) // blank = platform base (was USD)
 	if priority == "" {
 		priority = "Medium"
 	}

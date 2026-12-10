@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"strings"
 	"time"
 
@@ -32,48 +34,104 @@ func sameActor(a, b string) bool {
 	return strings.EqualFold(a, b)
 }
 
+// RequireBudget reports whether approvals and PO commitments must hit a real,
+// open budget envelope. Default true; PROCUREMENT_REQUIRE_BUDGET=false restores
+// the old behaviour of skipping the overspend check when no envelope applies.
+func RequireBudget() bool {
+	v := strings.TrimSpace(os.Getenv("PROCUREMENT_REQUIRE_BUDGET"))
+	return !strings.EqualFold(v, "false") && v != "0"
+}
+
+// ErrNoBudgetEnvelope means an approval or PO would reserve spend against no
+// envelope (none linked, or the linked one is gone) while RequireBudget is on.
+var ErrNoBudgetEnvelope = fmt.Errorf("%w: no budget envelope", ErrInvalidArgument)
+
+// ErrBudgetClosed means the linked envelope's period has been closed; new
+// reservations must go to an open envelope.
+var ErrBudgetClosed = fmt.Errorf("%w: budget period is closed", ErrInvalidArgument)
+
+// envelopeBalances is a locked envelope's stage balances.
+type envelopeBalances struct {
+	allocated, preCommitted, committed, spent float64
+}
+
+// lockEnvelopeForReservation locks an envelope for a new reservation. found is
+// false when budgetID is blank or matches no row; in that case the caller
+// skips the guard only if RequireBudget is off (an error is returned when on).
+// A closed envelope always refuses.
+func (p *Procurement) lockEnvelopeForReservation(ctx context.Context, tx pgx.Tx, budgetID, what string) (envelopeBalances, bool, error) {
+	var b envelopeBalances
+	budgetID = strings.TrimSpace(budgetID)
+	if budgetID == "" {
+		if RequireBudget() {
+			return b, false, fmt.Errorf("%w: %s has no budget linked", ErrNoBudgetEnvelope, what)
+		}
+		log.Printf("procurement: %s has no budget; overspend check skipped (PROCUREMENT_REQUIRE_BUDGET=false)", what)
+		return b, false, nil
+	}
+	var closed bool
+	err := tx.QueryRow(ctx, `
+		SELECT allocated, pre_committed, committed, spent, period_closed_at IS NOT NULL
+		FROM budgets WHERE id = $1 FOR UPDATE`, budgetID,
+	).Scan(&b.allocated, &b.preCommitted, &b.committed, &b.spent, &closed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if RequireBudget() {
+			return b, false, fmt.Errorf("%w: %s references budget %s, which does not exist", ErrNoBudgetEnvelope, what, budgetID)
+		}
+		log.Printf("procurement: %s references missing budget %s; overspend check skipped", what, budgetID)
+		return b, false, nil
+	}
+	if err != nil {
+		return b, false, err
+	}
+	if closed {
+		return b, false, fmt.Errorf("%w: %s cannot reserve against budget %s", ErrBudgetClosed, what, budgetID)
+	}
+	return b, true, nil
+}
+
 // applyBudgetCommitment pre-encumbers (on approval) or releases (on rejection)
 // the requisition total against its budget exactly once — stage 1 of the
 // pre_committed -> committed -> spent lifecycle, tracked by
 // requisitions.budget_committed ("pre-encumbered"). Runs inside the caller's
-// transaction so the reservation and the status change are atomic. No-op without
-// a budget or total. A rejection releases the pre-encumbrance only when it has
-// not already been liquidated by a PO (pre_released), since the firm encumbrance
-// then lives on the PO instead.
+// transaction so the reservation and the status change are atomic. Approval
+// refuses when no open envelope applies (unless PROCUREMENT_REQUIRE_BUDGET=false),
+// when the currency has no rate to base, or when the envelope would overcommit.
+// The base amount is frozen on the requisition at approval so the release
+// reverses exactly what was reserved. A rejection releases the pre-encumbrance
+// only when it has not already been liquidated by a PO (pre_released), since the
+// firm encumbrance then lives on the PO instead.
 func (p *Procurement) applyBudgetCommitment(ctx context.Context, tx pgx.Tx, reqID, outcome string, alreadyCommitted, preReleased bool, budgetID string, total float64) error {
-	if strings.TrimSpace(budgetID) == "" || total <= 0 {
+	if total <= 0 {
 		return nil
 	}
+	budgetID = strings.TrimSpace(budgetID)
 	switch outcome {
 	case "approved":
 		if alreadyCommitted {
 			return nil
 		}
-		// Lock the envelope and refuse to approve when the requisition would
-		// overcommit it. allocated - pre_committed - committed - spent is the
-		// hard gate (finance GET /reports/budget-availability is advisory only).
-		var allocated, preCommitted, committed, spent float64
-		err := tx.QueryRow(ctx, `
-			SELECT allocated, pre_committed, committed, spent FROM budgets WHERE id = $1 FOR UPDATE`,
-			budgetID,
-		).Scan(&allocated, &preCommitted, &committed, &spent)
-		if errors.Is(err, pgx.ErrNoRows) {
-			// No matching envelope: nothing to encumber, so skip the guard.
-			return nil
+		// allocated - pre_committed - committed - spent is the hard gate
+		// (finance GET /reports/budget-availability is advisory only).
+		// Envelope balances are always in base currency.
+		bal, found, err := p.lockEnvelopeForReservation(ctx, tx, budgetID, "requisition "+reqID)
+		if err != nil || !found {
+			return err
 		}
+		baseTotal, err := p.stampedBaseAmount(ctx, tx, "requisitions", reqID, total, true)
 		if err != nil {
 			return err
 		}
-		available := allocated - preCommitted - committed - spent
-		if total-available > 0.005 {
-			return fmt.Errorf("%w: requisition total %.2f exceeds remaining budget %.2f for %s",
-				ErrInvalidArgument, total, available, budgetID)
+		available := bal.allocated - bal.preCommitted - bal.committed - bal.spent
+		if baseTotal-available > 0.005 {
+			return fmt.Errorf("%w: requisition total %.2f (base) exceeds remaining budget %.2f for %s",
+				ErrInvalidArgument, baseTotal, available, budgetID)
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE budgets
 			SET pre_committed = pre_committed + $2,
 			    remaining = allocated - (pre_committed + $2) - committed - spent
-			WHERE id = $1`, budgetID, total); err != nil {
+			WHERE id = $1`, budgetID, baseTotal); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE requisitions SET budget_committed = TRUE WHERE id = $1`, reqID); err != nil {
@@ -90,11 +148,18 @@ func (p *Procurement) applyBudgetCommitment(ctx context.Context, tx pgx.Tx, reqI
 			}
 			return nil
 		}
+		if budgetID == "" {
+			return nil
+		}
+		baseTotal, err := p.stampedBaseAmount(ctx, tx, "requisitions", reqID, total, false)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE budgets
 			SET pre_committed = GREATEST(pre_committed - $2, 0),
 			    remaining = allocated - GREATEST(pre_committed - $2, 0) - committed - spent
-			WHERE id = $1`, budgetID, total); err != nil {
+			WHERE id = $1`, budgetID, baseTotal); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE requisitions SET budget_committed = FALSE WHERE id = $1`, reqID); err != nil {
@@ -129,11 +194,12 @@ func (p *Procurement) enqueueRequisitionOutcome(ctx context.Context, tx pgx.Tx, 
 // source requisition's pre-encumbrance exactly once (the estimate converts to a
 // firm commitment), then adds the PO total to committed under a hard-ceiling
 // guard. Idempotent via purchase_orders.budget_committed. Lock order is
-// requisition, then budget, matching the global order used elsewhere. No-op
-// without a budget envelope or a positive total.
+// requisition, then budget, matching the global order used elsewhere. Refuses
+// with no open envelope (unless PROCUREMENT_REQUIRE_BUDGET=false) and freezes
+// the PO's rate to base on first commitment.
 func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, budgetID, reqID string, poTotal float64) error {
 	budgetID = strings.TrimSpace(budgetID)
-	if budgetID == "" || poTotal <= 0 {
+	if poTotal <= 0 {
 		return nil
 	}
 
@@ -151,11 +217,15 @@ func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, b
 			return err
 		}
 		if err == nil && reqPre && !reqReleased && strings.TrimSpace(reqBudget) != "" && reqTotal > 0 {
+			baseReq, err := p.stampedBaseAmount(ctx, tx, "requisitions", rid, reqTotal, false)
+			if err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, `
 				UPDATE budgets
 				SET pre_committed = GREATEST(pre_committed - $2, 0),
 				    remaining = allocated - GREATEST(pre_committed - $2, 0) - committed - spent
-				WHERE id = $1`, reqBudget, reqTotal); err != nil {
+				WHERE id = $1`, reqBudget, baseReq); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `UPDATE requisitions SET pre_released = TRUE WHERE id = $1`, rid); err != nil {
@@ -169,26 +239,24 @@ func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, b
 
 	// 2) Add the firm encumbrance with a hard-ceiling guard (committed + spent
 	// may not exceed allocated; pre_committed is a soft reservation and does not
-	// gate firm commitment).
-	var allocated, committed, spent float64
-	err := tx.QueryRow(ctx, `
-		SELECT allocated, committed, spent FROM budgets WHERE id = $1 FOR UPDATE`, budgetID).
-		Scan(&allocated, &committed, &spent)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+	// gate firm commitment). Amounts are base currency.
+	bal, found, err := p.lockEnvelopeForReservation(ctx, tx, budgetID, "purchase order "+poID)
+	if err != nil || !found {
+		return err
 	}
+	basePO, err := p.stampedBaseAmount(ctx, tx, "purchase_orders", poID, poTotal, true)
 	if err != nil {
 		return err
 	}
-	if committed+poTotal+spent-allocated > 0.005 {
-		return fmt.Errorf("%w: purchase order total %.2f would exceed budget %s (committed %.2f, spent %.2f, allocated %.2f)",
-			ErrInvalidArgument, poTotal, budgetID, committed, spent, allocated)
+	if bal.committed+basePO+bal.spent-bal.allocated > 0.005 {
+		return fmt.Errorf("%w: purchase order total %.2f (base) would exceed budget %s (committed %.2f, spent %.2f, allocated %.2f)",
+			ErrInvalidArgument, basePO, budgetID, bal.committed, bal.spent, bal.allocated)
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE budgets
 		SET committed = committed + $2,
 		    remaining = allocated - pre_committed - (committed + $2) - spent
-		WHERE id = $1`, budgetID, poTotal); err != nil {
+		WHERE id = $1`, budgetID, basePO); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET budget_committed = TRUE WHERE id = $1`, poID); err != nil {
@@ -203,7 +271,15 @@ func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, b
 // budget_committed and flip it false. Returns nil when there is nothing to release.
 func (p *Procurement) releasePOEncumbrance(ctx context.Context, tx pgx.Tx, poID, budgetID string, poTotal, spentRecognized float64) error {
 	budgetID = strings.TrimSpace(budgetID)
-	open := poTotal - spentRecognized
+	baseTotal, err := p.stampedBaseAmount(ctx, tx, "purchase_orders", poID, poTotal, false)
+	if err != nil {
+		return err
+	}
+	baseSpent, err := p.stampedBaseAmount(ctx, tx, "purchase_orders", poID, spentRecognized, false)
+	if err != nil {
+		return err
+	}
+	open := baseTotal - baseSpent
 	if budgetID == "" || open <= 0 {
 		return nil
 	}
@@ -320,12 +396,16 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 			amt = open
 		}
 		if strings.TrimSpace(budgetID) != "" && amt > 0 {
+			baseAmt, err := p.stampedBaseAmount(ctx, tx, "purchase_orders", poID, amt, false)
+			if err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, `
 				UPDATE budgets
 				SET spent = spent + $2,
 				    committed = GREATEST(committed - $2, 0),
 				    remaining = allocated - pre_committed - GREATEST(committed - $2, 0) - (spent + $2)
-				WHERE id = $1`, budgetID, amt); err != nil {
+				WHERE id = $1`, budgetID, baseAmt); err != nil {
 				return err
 			}
 			if err := p.enqueueBudgetCommitmentSnapshot(ctx, tx, budgetID); err != nil {
@@ -354,12 +434,16 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 			}
 			if err == nil {
 				if strings.TrimSpace(budgetID) != "" {
+					baseAmt, err := p.stampedBaseAmount(ctx, tx, "purchase_orders", poID, amt, false)
+					if err != nil {
+						return err
+					}
 					if _, err := tx.Exec(ctx, `
 						UPDATE budgets
 						SET spent = GREATEST(spent - $2, 0),
 						    committed = committed + $2,
 						    remaining = allocated - pre_committed - (committed + $2) - GREATEST(spent - $2, 0)
-						WHERE id = $1`, budgetID, amt); err != nil {
+						WHERE id = $1`, budgetID, baseAmt); err != nil {
 						return err
 					}
 					if err := p.enqueueBudgetCommitmentSnapshot(ctx, tx, budgetID); err != nil {

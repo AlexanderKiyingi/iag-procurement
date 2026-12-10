@@ -124,6 +124,7 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/vendors", a.listVendors)
 				data.GET("/items", a.listItems)
 				data.GET("/budgets", a.listBudgets)
+				data.GET("/fx-rates", a.listFXRates)
 				data.GET("/requisitions", a.listRequisitions)
 				data.GET("/requisitions/approval-tiers", a.listApprovalTiers)
 				data.GET("/requisitions/by-origin", a.getRequisitionByOrigin)
@@ -180,6 +181,8 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.POST("/budgets", middleware.RequirePermission(rbac.AddBudget), a.postBudget)
 			mut.PATCH("/budgets/:id", middleware.RequirePermission(rbac.ChangeBudget), a.patchBudget)
 			mut.DELETE("/budgets/:id", middleware.RequirePermission(rbac.DeleteBudget), a.deleteBudget)
+			// Rates gate budget conversion, so the budget-change grant owns them (no new code to fail closed).
+			mut.POST("/fx-rates", middleware.RequirePermission(rbac.ChangeBudget), a.postFXRate)
 			mut.POST("/rfqs", middleware.RequirePermission(rbac.AddRfq), a.postRfq)
 			mut.PATCH("/rfqs/:id", middleware.RequirePermission(rbac.ChangeRfq), a.patchRfq)
 			mut.DELETE("/rfqs/:id", middleware.RequirePermission(rbac.DeleteRfq), a.deleteRfq)
