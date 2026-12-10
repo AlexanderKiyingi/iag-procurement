@@ -114,7 +114,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 
 	{
 		rows, err := s.pool.Query(ctx, `
-		SELECT id, title, dept, requester, priority, status, created_at, needed_by, total, currency, COALESCE(budget_id::text, ''),
+		SELECT id, COALESCE(doc_no, ''), title, dept, requester, priority, status, created_at, needed_by, total, currency, COALESCE(budget_id::text, ''),
 		       COALESCE(pm_requisition_id, ''), notes, origin_system, origin_ref
 		FROM requisitions ORDER BY id`)
 		if err != nil {
@@ -123,7 +123,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 		for rows.Next() {
 			var r models.Requisition
 			var ca, nb *time.Time
-			if err := rows.Scan(&r.ID, &r.Title, &r.Dept, &r.Requester, &r.Priority, &r.Status, &ca, &nb, &r.Total, &r.Currency, &r.BudgetID,
+			if err := rows.Scan(&r.ID, &r.DocNo, &r.Title, &r.Dept, &r.Requester, &r.Priority, &r.Status, &ca, &nb, &r.Total, &r.Currency, &r.BudgetID,
 				&r.PMRequisitionID, &r.Notes, &r.OriginSystem, &r.OriginRef); err != nil {
 				rows.Close()
 				return nil, err
@@ -141,7 +141,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 
 	{
 		rows, err := s.pool.Query(ctx, `
-		SELECT id, title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, COALESCE(requisition_id::text, '')
+		SELECT id, COALESCE(doc_no, ''), title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, COALESCE(requisition_id::text, '')
 		FROM rfqs ORDER BY id`)
 		if err != nil {
 			return nil, fmt.Errorf("rfqs: %w", err)
@@ -150,7 +150,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 			var q models.Rfq
 			var due, created *time.Time
 			var winner *string
-			if err := rows.Scan(&q.ID, &q.Title, &q.Status, &due, &created, &winner, &q.InvitedVendors, &q.RequisitionID); err != nil {
+			if err := rows.Scan(&q.ID, &q.DocNo, &q.Title, &q.Status, &due, &created, &winner, &q.InvitedVendors, &q.RequisitionID); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -190,7 +190,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 
 	{
 		rows, err := s.pool.Query(ctx, `
-		SELECT id, vendor_id, title, total, currency, status, payment_status, created_at, expected_date, COALESCE(budget_id::text, ''),
+		SELECT id, COALESCE(doc_no, ''), vendor_id, title, total, currency, status, payment_status, created_at, expected_date, COALESCE(budget_id::text, ''),
 		       COALESCE(requisition_id::text, '')
 		FROM purchase_orders ORDER BY id`)
 		if err != nil {
@@ -199,7 +199,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 		for rows.Next() {
 			var p models.Po
 			var ca, ex *time.Time
-			if err := rows.Scan(&p.ID, &p.VendorID, &p.Title, &p.Total, &p.Currency, &p.Status, &p.PaymentStatus, &ca, &ex, &p.BudgetID,
+			if err := rows.Scan(&p.ID, &p.DocNo, &p.VendorID, &p.Title, &p.Total, &p.Currency, &p.Status, &p.PaymentStatus, &ca, &ex, &p.BudgetID,
 				&p.RequisitionID); err != nil {
 				rows.Close()
 				return nil, err
@@ -243,7 +243,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 
 	{
 		rows, err := s.pool.Query(ctx, `
-		SELECT id, po_id, vendor_id, received_date, received_by, status, quality_critical, qc_status, warehouse, notes
+		SELECT id, COALESCE(doc_no, ''), po_id, vendor_id, received_date, received_by, status, quality_critical, qc_status, warehouse, notes
 		FROM grns ORDER BY id`)
 		if err != nil {
 			return nil, fmt.Errorf("grns: %w", err)
@@ -252,7 +252,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 			var g models.Grn
 			var poID *string
 			var rd *time.Time
-			if err := rows.Scan(&g.ID, &poID, &g.VendorID, &rd, &g.ReceivedBy, &g.Status,
+			if err := rows.Scan(&g.ID, &g.DocNo, &poID, &g.VendorID, &rd, &g.ReceivedBy, &g.Status,
 				&g.QualityCritical, &g.QCStatus, &g.Warehouse, &g.Notes); err != nil {
 				rows.Close()
 				return nil, err
@@ -271,7 +271,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 
 	{
 		rows, err := s.pool.Query(ctx, `
-		SELECT id, invoice_no, vendor_id, po_id, grn_id, amount, currency, status, match_status, invoice_date, payment_date, payment_method,
+		SELECT id, COALESCE(invoice_no, ''), invoice_no, vendor_id, po_id, grn_id, amount, amount_paid, currency, status, match_status, invoice_date, payment_date, payment_method,
 		       variance_resolution, due_date
 		FROM invoices ORDER BY id`)
 		if err != nil {
@@ -282,7 +282,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 			var invNo *string
 			var poID, grnID *string
 			var idate, pdate, ddate *time.Time
-			if err := rows.Scan(&inv.ID, &invNo, &inv.VendorID, &poID, &grnID, &inv.Amount, &inv.Currency, &inv.Status, &inv.MatchStatus, &idate, &pdate, &inv.PaymentMethod,
+			if err := rows.Scan(&inv.ID, &inv.DocNo, &invNo, &inv.VendorID, &poID, &grnID, &inv.Amount, &inv.AmountPaid, &inv.Currency, &inv.Status, &inv.MatchStatus, &idate, &pdate, &inv.PaymentMethod,
 				&inv.VarianceResolution, &ddate); err != nil {
 				rows.Close()
 				return nil, err
@@ -304,14 +304,14 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 
 	{
 		rows, err := s.pool.Query(ctx, `
-		SELECT id, vendor_id, title, start_date, end_date, value, currency, status, committed_volume FROM contracts ORDER BY id`)
+		SELECT id, COALESCE(doc_no, ''), vendor_id, title, start_date, end_date, value, currency, status, committed_volume FROM contracts ORDER BY id`)
 		if err != nil {
 			return nil, fmt.Errorf("contracts: %w", err)
 		}
 		for rows.Next() {
 			var ct models.Contract
 			var sd, ed *time.Time
-			if err := rows.Scan(&ct.ID, &ct.VendorID, &ct.Title, &sd, &ed, &ct.Value, &ct.Currency, &ct.Status, &ct.CommittedVolume); err != nil {
+			if err := rows.Scan(&ct.ID, &ct.DocNo, &ct.VendorID, &ct.Title, &sd, &ed, &ct.Value, &ct.Currency, &ct.Status, &ct.CommittedVolume); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -328,7 +328,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 
 	{
 		rows, err := s.pool.Query(ctx, `
-		SELECT id, invoice_id, vendor_id, amount, currency, pay_date, method, reference, status, initiated_by
+		SELECT id, reference, invoice_id, vendor_id, amount, currency, pay_date, method, reference, status, initiated_by
 		FROM payments ORDER BY id`)
 		if err != nil {
 			return nil, fmt.Errorf("payments: %w", err)
@@ -336,7 +336,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 		for rows.Next() {
 			var p models.Payment
 			var pd *time.Time
-			if err := rows.Scan(&p.ID, &p.InvoiceID, &p.VendorID, &p.Amount, &p.Currency, &pd, &p.Method, &p.Reference, &p.Status, &p.InitiatedBy); err != nil {
+			if err := rows.Scan(&p.ID, &p.DocNo, &p.InvoiceID, &p.VendorID, &p.Amount, &p.Currency, &pd, &p.Method, &p.Reference, &p.Status, &p.InitiatedBy); err != nil {
 				rows.Close()
 				return nil, err
 			}

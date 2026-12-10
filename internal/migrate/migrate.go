@@ -134,6 +134,7 @@ func migrationFiles() []string {
 		"035_budget_alerts.sql",
 		"036_budget_currency.sql",
 		"037_budget_control_fixes.sql",
+		"038_procurement_gap_phase0.sql",
 	}
 }
 

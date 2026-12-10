@@ -244,6 +244,9 @@ func (p *Procurement) UpdateRfq(
 	if title != nil && strings.TrimSpace(*title) == "" {
 		return nil, fmt.Errorf("%w: title is required", ErrInvalidArgument)
 	}
+	if status != nil && strings.EqualFold(strings.TrimSpace(*status), "awarded") {
+		return nil, fmt.Errorf("%w: use POST /rfqs/:id/award", ErrInvalidArgument)
+	}
 
 	// Absent = leave alone, present-and-nil = clear, present = set. A single
 	// nullable parameter cannot carry all three (leave-alone and clear both
@@ -312,9 +315,9 @@ func (p *Procurement) UpdateRfq(
 	var due, created *time.Time
 	var winner *string
 	if err := tx.QueryRow(ctx, `
-		SELECT id, title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, COALESCE(requisition_id::text, '')
+		SELECT id, COALESCE(doc_no, ''), title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, COALESCE(requisition_id::text, '')
 		FROM rfqs WHERE id = $1`, id,
-	).Scan(&out.ID, &out.Title, &out.Status, &due, &created, &winner, &out.InvitedVendors, &out.RequisitionID); err != nil {
+	).Scan(&out.ID, &out.DocNo, &out.Title, &out.Status, &due, &created, &winner, &out.InvitedVendors, &out.RequisitionID); err != nil {
 		return nil, err
 	}
 	out.DueDate = ""
@@ -440,9 +443,9 @@ func (p *Procurement) UpdateContract(
 	var out models.Contract
 	var sd, ed *time.Time
 	if err := tx.QueryRow(ctx, `
-		SELECT id, vendor_id, title, start_date, end_date, value, currency, status, committed_volume
+		SELECT id, COALESCE(doc_no, ''), vendor_id, title, start_date, end_date, value, currency, status, committed_volume
 		FROM contracts WHERE id = $1`, id,
-	).Scan(&out.ID, &out.VendorID, &out.Title, &sd, &ed, &out.Value, &out.Currency, &out.Status, &out.CommittedVolume); err != nil {
+	).Scan(&out.ID, &out.DocNo, &out.VendorID, &out.Title, &sd, &ed, &out.Value, &out.Currency, &out.Status, &out.CommittedVolume); err != nil {
 		return nil, err
 	}
 	if sd != nil {
@@ -593,10 +596,10 @@ func (p *Procurement) UpdateInvoice(
 	var poOut, grnOut *string
 	var dt, pdt, ddt *time.Time
 	if err := tx.QueryRow(ctx, `
-		SELECT id, invoice_no, vendor_id, po_id, grn_id, amount, currency, status, match_status, invoice_date,
+		SELECT id, COALESCE(invoice_no, ''), invoice_no, vendor_id, po_id, grn_id, amount, amount_paid, currency, status, match_status, invoice_date,
 		       payment_date, payment_method, variance_resolution, due_date
 		FROM invoices WHERE id = $1`, id,
-	).Scan(&out.ID, &invNoOut, &out.VendorID, &poOut, &grnOut, &out.Amount, &out.Currency, &out.Status, &out.MatchStatus, &dt,
+	).Scan(&out.ID, &out.DocNo, &invNoOut, &out.VendorID, &poOut, &grnOut, &out.Amount, &out.AmountPaid, &out.Currency, &out.Status, &out.MatchStatus, &dt,
 		&pdt, &out.PaymentMethod, &out.VarianceResolution, &ddt); err != nil {
 		return nil, err
 	}
@@ -840,10 +843,10 @@ func (p *Procurement) UpdatePurchaseOrder(
 	var out models.Po
 	var ca, ex *time.Time
 	if err := tx.QueryRow(ctx, `
-		SELECT id, vendor_id, title, total, currency, status, payment_status, created_at, expected_date, COALESCE(budget_id::text, ''),
+		SELECT id, COALESCE(doc_no, ''), vendor_id, title, total, currency, status, payment_status, created_at, expected_date, COALESCE(budget_id::text, ''),
 		       COALESCE(requisition_id::text, '')
 		FROM purchase_orders WHERE id = $1`, id,
-	).Scan(&out.ID, &out.VendorID, &out.Title, &out.Total, &out.Currency, &out.Status, &out.PaymentStatus, &ca, &ex, &out.BudgetID,
+	).Scan(&out.ID, &out.DocNo, &out.VendorID, &out.Title, &out.Total, &out.Currency, &out.Status, &out.PaymentStatus, &ca, &ex, &out.BudgetID,
 		&out.RequisitionID); err != nil {
 		return nil, err
 	}
@@ -988,6 +991,19 @@ func (p *Procurement) UpdateGrn(
 	}
 	defer tx.Rollback(ctx)
 
+	// The status before this edit decides whether grn.posted goes out: only a
+	// receipt that becomes Posted here, or a posted one whose lines change, is
+	// news to warehouse and finance. Re-emitting on a notes edit drafted a second
+	// warehouse intake and a second GR/IR accrual for the same delivery.
+	var prevStatus string
+	if err := tx.QueryRow(ctx, `SELECT status FROM grns WHERE id = $1 FOR UPDATE`, id).Scan(&prevStatus); err != nil {
+		if err == pgx.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	wasPosted := strings.TrimSpace(prevStatus) == "Posted"
+
 	ct, err := tx.Exec(ctx, `
 		UPDATE grns SET
 			po_id = CASE WHEN $2::text IS NULL THEN po_id ELSE NULLIF($2::text, '')::uuid END,
@@ -1060,9 +1076,9 @@ func (p *Procurement) UpdateGrn(
 	var poOut *string
 	var rd *time.Time
 	if err := tx.QueryRow(ctx, `
-		SELECT id, po_id, vendor_id, received_date, received_by, status, quality_critical, qc_status, warehouse, notes
+		SELECT id, COALESCE(doc_no, ''), po_id, vendor_id, received_date, received_by, status, quality_critical, qc_status, warehouse, notes
 		FROM grns WHERE id = $1`, id).
-		Scan(&out.ID, &poOut, &out.VendorID, &rd, &out.ReceivedBy, &out.Status,
+		Scan(&out.ID, &out.DocNo, &poOut, &out.VendorID, &rd, &out.ReceivedBy, &out.Status,
 			&out.QualityCritical, &out.QCStatus, &out.Warehouse, &out.Notes); err != nil {
 		return nil, err
 	}
@@ -1073,8 +1089,10 @@ func (p *Procurement) UpdateGrn(
 	if err := p.recognizePOSpendOnReceipt(ctx, tx, &out); err != nil {
 		return nil, err
 	}
-	if err := p.enqueueGrnPosted(ctx, tx, &out); err != nil {
-		return nil, err
+	if !wasPosted || lines != nil {
+		if err := p.enqueueGrnPosted(ctx, tx, &out); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

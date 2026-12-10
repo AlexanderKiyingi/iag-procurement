@@ -27,10 +27,10 @@ func (p *Procurement) GetInvoice(ctx context.Context, id string) (*models.Invoic
 	var invNo, poID, grnID *string
 	var idate, pdate, ddate *time.Time
 	err := p.pool.QueryRow(ctx, `
-		SELECT id, invoice_no, vendor_id, po_id, grn_id, amount, currency, status, match_status, invoice_date, payment_date, payment_method,
+		SELECT id, COALESCE(invoice_no, ''), invoice_no, vendor_id, po_id, grn_id, amount, amount_paid, currency, status, match_status, invoice_date, payment_date, payment_method,
 		       variance_resolution, due_date
 		FROM invoices WHERE id = $1`, id,
-	).Scan(&inv.ID, &invNo, &inv.VendorID, &poID, &grnID, &inv.Amount, &inv.Currency, &inv.Status, &inv.MatchStatus, &idate, &pdate, &inv.PaymentMethod,
+	).Scan(&inv.ID, &inv.DocNo, &invNo, &inv.VendorID, &poID, &grnID, &inv.Amount, &inv.AmountPaid, &inv.Currency, &inv.Status, &inv.MatchStatus, &idate, &pdate, &inv.PaymentMethod,
 		&inv.VarianceResolution, &ddate)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -275,6 +275,7 @@ func (p *Procurement) CreateRfq(ctx context.Context, title string, dueDate *time
 		return nil, err
 	}
 	out := models.Rfq{
+		DocNo:          docNo,
 		ID:             id,
 		Title:          title,
 		Status:         status,
@@ -365,7 +366,8 @@ func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *stri
 		return nil, err
 	}
 	out := &models.Grn{
-		ID: id, PoID: poID, VendorID: vendorID, ReceivedDate: rd.UTC().Format("2006-01-02"),
+		DocNo: docNo,
+		ID:    id, PoID: poID, VendorID: vendorID, ReceivedDate: rd.UTC().Format("2006-01-02"),
 		ReceivedBy: receivedBy, Status: status, Lines: lines,
 		QualityCritical: qualityCritical, QCStatus: qcStatus, Warehouse: warehouse, Notes: notes,
 	}
@@ -466,6 +468,9 @@ func (p *Procurement) CreateInvoice(ctx context.Context, vendorID string, poID *
 	if invoiceNo != nil && strings.TrimSpace(*invoiceNo) != "" {
 		s := strings.TrimSpace(*invoiceNo)
 		out.InvoiceNo = &s
+	}
+	if s, ok := invNo.(string); ok {
+		out.DocNo = s
 	}
 	if err := p.enqueueInvoiceReceived(ctx, tx, &out); err != nil {
 		return nil, err
@@ -656,7 +661,8 @@ func (p *Procurement) CreateContract(ctx context.Context, vendorID, title string
 		return nil, err
 	}
 	out := models.Contract{
-		ID: id, VendorID: vendorID, Title: title, Value: value, Currency: currency, Status: status,
+		DocNo: docNo,
+		ID:    id, VendorID: vendorID, Title: title, Value: value, Currency: currency, Status: status,
 		CommittedVolume: committedVolume,
 	}
 	if startDate != nil {

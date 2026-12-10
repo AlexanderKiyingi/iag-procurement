@@ -63,7 +63,7 @@ func (p *Procurement) ListRfqs(ctx context.Context, limit, offset int, q string)
 		where = "WHERE id::text ILIKE " + sp + " OR title ILIKE " + sp + " OR status ILIKE " + sp + " "
 	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, COALESCE(requisition_id::text, '')
+		SELECT id, COALESCE(doc_no, ''), title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, COALESCE(requisition_id::text, '')
 		FROM rfqs `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
 		return nil, err
@@ -74,7 +74,7 @@ func (p *Procurement) ListRfqs(ctx context.Context, limit, offset int, q string)
 		var r models.Rfq
 		var due, created *time.Time
 		var winner *string
-		if err := rows.Scan(&r.ID, &r.Title, &r.Status, &due, &created, &winner, &r.InvitedVendors, &r.RequisitionID); err != nil {
+		if err := rows.Scan(&r.ID, &r.DocNo, &r.Title, &r.Status, &due, &created, &winner, &r.InvitedVendors, &r.RequisitionID); err != nil {
 			return nil, err
 		}
 		r.DueDate = dayStr(due)
@@ -98,7 +98,7 @@ func (p *Procurement) ListGrns(ctx context.Context, limit, offset int, q string)
 			" OR status ILIKE " + sp + " "
 	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, po_id, vendor_id, received_date, received_by, status, quality_critical, qc_status, warehouse, notes
+		SELECT id, COALESCE(doc_no, ''), po_id, vendor_id, received_date, received_by, status, quality_critical, qc_status, warehouse, notes
 		FROM grns `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
 		return nil, err
@@ -110,7 +110,7 @@ func (p *Procurement) ListGrns(ctx context.Context, limit, offset int, q string)
 		var g models.Grn
 		var poID *string
 		var rd *time.Time
-		if err := rows.Scan(&g.ID, &poID, &g.VendorID, &rd, &g.ReceivedBy, &g.Status,
+		if err := rows.Scan(&g.ID, &g.DocNo, &poID, &g.VendorID, &rd, &g.ReceivedBy, &g.Status,
 			&g.QualityCritical, &g.QCStatus, &g.Warehouse, &g.Notes); err != nil {
 			return nil, err
 		}
@@ -163,7 +163,7 @@ func (p *Procurement) ListContracts(ctx context.Context, limit, offset int, q st
 			" OR status ILIKE " + sp + " "
 	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, vendor_id, title, start_date, end_date, value, currency, status, committed_volume
+		SELECT id, COALESCE(doc_no, ''), vendor_id, title, start_date, end_date, value, currency, status, committed_volume
 		FROM contracts `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
 		return nil, err
@@ -173,7 +173,7 @@ func (p *Procurement) ListContracts(ctx context.Context, limit, offset int, q st
 	for rows.Next() {
 		var ct models.Contract
 		var sd, ed *time.Time
-		if err := rows.Scan(&ct.ID, &ct.VendorID, &ct.Title, &sd, &ed, &ct.Value, &ct.Currency, &ct.Status, &ct.CommittedVolume); err != nil {
+		if err := rows.Scan(&ct.ID, &ct.DocNo, &ct.VendorID, &ct.Title, &sd, &ed, &ct.Value, &ct.Currency, &ct.Status, &ct.CommittedVolume); err != nil {
 			return nil, err
 		}
 		ct.StartDate = dayStr(sd)
@@ -193,7 +193,7 @@ func (p *Procurement) ListPayments(ctx context.Context, limit, offset int, q str
 			" OR COALESCE(invoice_id::text,'') ILIKE " + sp + " OR status ILIKE " + sp + " "
 	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, invoice_id, vendor_id, amount, currency, pay_date, method, reference, status, initiated_by
+		SELECT id, reference, invoice_id, vendor_id, amount, currency, pay_date, method, reference, status, initiated_by
 		FROM payments `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
 		return nil, err
@@ -203,7 +203,7 @@ func (p *Procurement) ListPayments(ctx context.Context, limit, offset int, q str
 	for rows.Next() {
 		var pm models.Payment
 		var pd *time.Time
-		if err := rows.Scan(&pm.ID, &pm.InvoiceID, &pm.VendorID, &pm.Amount, &pm.Currency, &pd,
+		if err := rows.Scan(&pm.ID, &pm.DocNo, &pm.InvoiceID, &pm.VendorID, &pm.Amount, &pm.Currency, &pd,
 			&pm.Method, &pm.Reference, &pm.Status, &pm.InitiatedBy); err != nil {
 			return nil, err
 		}

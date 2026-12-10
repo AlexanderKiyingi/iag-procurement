@@ -59,7 +59,10 @@ type Budget struct {
 }
 
 type Requisition struct {
-	ID        string  `json:"id"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo     string  `json:"docNo"`
 	Title     string  `json:"title"`
 	Dept      string  `json:"dept"`
 	Requester string  `json:"requester"`
@@ -88,7 +91,10 @@ type Requisition struct {
 }
 
 type Rfq struct {
-	ID             string   `json:"id"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo          string   `json:"docNo"`
 	Title          string   `json:"title"`
 	Status         string   `json:"status"`
 	DueDate        string   `json:"dueDate"`
@@ -102,7 +108,10 @@ type Rfq struct {
 
 // RfqQuote is a buyer-recorded vendor quote against an RFQ.
 type RfqQuote struct {
-	ID        string  `json:"id"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo     string  `json:"docNo"`
 	RfqID     string  `json:"rfqId"`
 	VendorID  string  `json:"vendorId"`
 	Amount    float64 `json:"amount"`
@@ -120,7 +129,10 @@ type PoLine struct {
 }
 
 type Po struct {
-	ID            string   `json:"id"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo         string   `json:"docNo"`
 	VendorID      string   `json:"vendorId"`
 	Title         string   `json:"title"`
 	Total         float64  `json:"total"`
@@ -137,7 +149,10 @@ type Po struct {
 }
 
 type Grn struct {
-	ID           string    `json:"id"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo        string    `json:"docNo"`
 	PoID         *string   `json:"poId"`
 	VendorID     string    `json:"vendorId"`
 	ReceivedDate string    `json:"receivedDate"`
@@ -161,7 +176,10 @@ type GrnLine struct {
 }
 
 type Invoice struct {
-	ID            string   `json:"id"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo         string   `json:"docNo"`
 	InvoiceNo     *string  `json:"invoiceNo,omitempty"`
 	VendorID      string   `json:"vendorId"`
 	PoID          *string  `json:"poId"`
@@ -178,10 +196,16 @@ type Invoice struct {
 	// PO/invoice amount difference; approval past the tolerance requires it.
 	VarianceResolution string `json:"varianceResolution"`
 	DueDate            string `json:"dueDate,omitempty"`
+	// AmountPaid is the cumulative settlement finance has reported
+	// (finance.payment.made). Status reads "Part paid" until it covers Amount.
+	AmountPaid float64 `json:"amountPaid"`
 }
 
 type Contract struct {
-	ID        string  `json:"id"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo     string  `json:"docNo"`
 	VendorID  string  `json:"vendorId"`
 	Title     string  `json:"title"`
 	StartDate string  `json:"startDate"`
@@ -195,7 +219,10 @@ type Contract struct {
 }
 
 type Payment struct {
-	ID          string  `json:"id"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo       string  `json:"docNo"`
 	InvoiceID   string  `json:"invoiceId"`
 	VendorID    string  `json:"vendorId"`
 	Amount      float64 `json:"amount"`

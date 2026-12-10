@@ -40,14 +40,15 @@ func (p *Procurement) CreateRfqQuote(ctx context.Context, rfqID, vendorID string
 		return nil, fmt.Errorf("%w: RFQ %s is %s; quotes can only be added while open", ErrInvalidArgument, rfqID, rfqStatus)
 	}
 
-	// No doc_no: a quote is identified by its RFQ, supplier and amount, never by
-	// a number anyone quotes back.
+	// doc_no (migration 038) gives the quote a number the UI can show instead
+	// of a UUID.
 	now := time.Now().UTC()
+	docNo := newDocNo("QT")
 	var id string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO rfq_quotes (rfq_id, vendor_id, amount, currency, notes, created_at, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-		rfqID, vendorID, amount, currency, strings.TrimSpace(notes), now, auditUser,
+		INSERT INTO rfq_quotes (rfq_id, vendor_id, amount, currency, notes, created_at, created_by, doc_no)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+		rfqID, vendorID, amount, currency, strings.TrimSpace(notes), now, auditUser, docNo,
 	).Scan(&id); err != nil {
 		return nil, err
 	}
@@ -63,7 +64,7 @@ func (p *Procurement) CreateRfqQuote(ctx context.Context, rfqID, vendorID string
 		return nil, err
 	}
 	return &models.RfqQuote{
-		ID: id, RfqID: rfqID, VendorID: vendorID, Amount: amount, Currency: currency,
+		ID: id, DocNo: docNo, RfqID: rfqID, VendorID: vendorID, Amount: amount, Currency: currency,
 		Notes: strings.TrimSpace(notes), CreatedAt: now.Format(time.RFC3339), CreatedBy: auditUser,
 	}, nil
 }
@@ -75,7 +76,7 @@ func (p *Procurement) ListRfqQuotes(ctx context.Context, rfqID string) ([]models
 		return nil, fmt.Errorf("%w: rfqId is required", ErrInvalidArgument)
 	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, rfq_id, vendor_id, amount, currency, notes, created_at, created_by
+		SELECT id, COALESCE(doc_no, ''), rfq_id, vendor_id, amount, currency, notes, created_at, created_by
 		FROM rfq_quotes WHERE rfq_id = $1 ORDER BY created_at DESC, id DESC`, rfqID)
 	if err != nil {
 		return nil, err
@@ -85,7 +86,7 @@ func (p *Procurement) ListRfqQuotes(ctx context.Context, rfqID string) ([]models
 	for rows.Next() {
 		var q models.RfqQuote
 		var created time.Time
-		if err := rows.Scan(&q.ID, &q.RfqID, &q.VendorID, &q.Amount, &q.Currency, &q.Notes, &created, &q.CreatedBy); err != nil {
+		if err := rows.Scan(&q.ID, &q.DocNo, &q.RfqID, &q.VendorID, &q.Amount, &q.Currency, &q.Notes, &created, &q.CreatedBy); err != nil {
 			return nil, err
 		}
 		q.CreatedAt = created.Format(time.RFC3339)
@@ -213,7 +214,7 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, bu
 	}
 
 	out := models.Po{
-		ID: poID, VendorID: qVendor, Title: title, Total: qAmount, Currency: qCurrency,
+		ID: poID, DocNo: poDocNo, VendorID: qVendor, Title: title, Total: qAmount, Currency: qCurrency,
 		Status: status, CreatedAt: createdDay.Format("2006-01-02"), BudgetID: budgetID, Items: []models.PoLine{},
 		RequisitionID: deref(reqID),
 	}

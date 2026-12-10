@@ -111,7 +111,7 @@ func (p *Procurement) ListRequisitions(ctx context.Context, limit, offset int, q
 		where = "WHERE title ILIKE " + sp + " OR dept ILIKE " + sp + " OR requester ILIKE " + sp + " OR status ILIKE " + sp + " "
 	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id,
+		SELECT id, COALESCE(doc_no, ''), title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id,
 		       COALESCE(pm_requisition_id, ''), notes, origin_system, origin_ref
 		FROM requisitions `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
@@ -122,7 +122,7 @@ func (p *Procurement) ListRequisitions(ctx context.Context, limit, offset int, q
 	for rows.Next() {
 		var r models.Requisition
 		var created, needed *time.Time
-		if err := rows.Scan(&r.ID, &r.Title, &r.Dept, &r.Requester, &r.Priority, &r.Status,
+		if err := rows.Scan(&r.ID, &r.DocNo, &r.Title, &r.Dept, &r.Requester, &r.Priority, &r.Status,
 			&created, &needed, &r.Total, &r.Currency, &r.BudgetID, &r.PMRequisitionID, &r.Notes,
 			&r.OriginSystem, &r.OriginRef); err != nil {
 			return nil, err
@@ -143,7 +143,7 @@ func (p *Procurement) ListPurchaseOrders(ctx context.Context, limit, offset int,
 		where = "WHERE id::text ILIKE " + sp + " OR title ILIKE " + sp + " OR COALESCE(vendor_id::text,'') ILIKE " + sp + " OR status ILIKE " + sp + " "
 	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, vendor_id, title, total, currency, status, created_at, expected_date, COALESCE(budget_id::text, ''),
+		SELECT id, COALESCE(doc_no, ''), vendor_id, title, total, currency, status, created_at, expected_date, COALESCE(budget_id::text, ''),
 		       COALESCE(requisition_id::text, '')
 		FROM purchase_orders `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
@@ -155,7 +155,7 @@ func (p *Procurement) ListPurchaseOrders(ctx context.Context, limit, offset int,
 	for rows.Next() {
 		var po models.Po
 		var created, expected *time.Time
-		if err := rows.Scan(&po.ID, &po.VendorID, &po.Title, &po.Total, &po.Currency, &po.Status,
+		if err := rows.Scan(&po.ID, &po.DocNo, &po.VendorID, &po.Title, &po.Total, &po.Currency, &po.Status,
 			&created, &expected, &po.BudgetID, &po.RequisitionID); err != nil {
 			return nil, err
 		}
@@ -210,10 +210,10 @@ func (p *Procurement) GetPurchaseOrder(ctx context.Context, id string) (*models.
 	var po models.Po
 	var created, expected *time.Time
 	err := p.pool.QueryRow(ctx, `
-		SELECT id, vendor_id, title, total, currency, status, payment_status, created_at, expected_date, COALESCE(budget_id::text, ''),
+		SELECT id, COALESCE(doc_no, ''), vendor_id, title, total, currency, status, payment_status, created_at, expected_date, COALESCE(budget_id::text, ''),
 		       COALESCE(requisition_id::text, '')
 		FROM purchase_orders WHERE id = $1`, id,
-	).Scan(&po.ID, &po.VendorID, &po.Title, &po.Total, &po.Currency, &po.Status, &po.PaymentStatus,
+	).Scan(&po.ID, &po.DocNo, &po.VendorID, &po.Title, &po.Total, &po.Currency, &po.Status, &po.PaymentStatus,
 		&created, &expected, &po.BudgetID, &po.RequisitionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -254,7 +254,7 @@ func (p *Procurement) ListInvoices(ctx context.Context, limit, offset int, q str
 			" OR status ILIKE " + sp + " OR match_status ILIKE " + sp + " "
 	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, invoice_no, vendor_id, po_id, grn_id, amount, currency, status, match_status, invoice_date,
+		SELECT id, COALESCE(invoice_no, ''), invoice_no, vendor_id, po_id, grn_id, amount, amount_paid, currency, status, match_status, invoice_date,
 		       payment_date, payment_method, variance_resolution, due_date
 		FROM invoices `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
@@ -265,7 +265,7 @@ func (p *Procurement) ListInvoices(ctx context.Context, limit, offset int, q str
 	for rows.Next() {
 		var inv models.Invoice
 		var idate, pdate, ddate *time.Time
-		if err := rows.Scan(&inv.ID, &inv.InvoiceNo, &inv.VendorID, &inv.PoID, &inv.GrnID, &inv.Amount,
+		if err := rows.Scan(&inv.ID, &inv.DocNo, &inv.InvoiceNo, &inv.VendorID, &inv.PoID, &inv.GrnID, &inv.Amount, &inv.AmountPaid,
 			&inv.Currency, &inv.Status, &inv.MatchStatus, &idate,
 			&pdate, &inv.PaymentMethod, &inv.VarianceResolution, &ddate); err != nil {
 			return nil, err

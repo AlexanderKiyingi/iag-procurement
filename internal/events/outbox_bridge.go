@@ -95,17 +95,40 @@ func BuildInvoiceReceived(documentRef, vendorRef, amount, currency, poRef string
 	return documentRef, body, nil
 }
 
+// GrnPosted is the payload of procurement.grn.posted.
+//
+// Lines and Quantity describe what THIS receipt brought in (the GRN's own
+// lines), not the PO's ordered quantities: warehouse drafts an intake from the
+// lines and finance matches quantity against the invoice, so sending the PO
+// quantity over-received every partial delivery.
+type GrnPosted struct {
+	GrnID, PoID, VendorID, ReceivedBy string
+	// ReceivedValue / InventoryValue are decimal strings ("" when unpriced).
+	ReceivedValue, InventoryValue string
+	// Currency is the PO's currency (base when the PO names none). Finance
+	// defaulted to UGX when it was missing, booking USD receipts as shillings.
+	Currency string
+	// Dept is the cost centre the spend belongs to (the requisition's dept, else
+	// the budget's). Sent as both dept and costCenter.
+	Dept string
+	// Quantity is the total received quantity on this GRN, as a decimal string.
+	Quantity string
+	Lines    []GrnPostedLine
+}
+
 // BuildGrnPosted constructs the CloudEvents envelope for a posted goods receipt
-// (consumed by iag-warehouse to draft an intake) and returns the partition key
-// plus marshaled payload. The repo enqueues it in the GRN-write tx. The wire
-// shape is identical to the legacy direct emit.
-func BuildGrnPosted(grnID, poID, vendorID, receivedBy, receivedValue, inventoryValue string, lines []GrnPostedLine) (key string, payload []byte, err error) {
+// (consumed by iag-warehouse to draft an intake, and by iag-finance to accrue
+// GR/IR) and returns the partition key plus marshaled payload. The repo
+// enqueues it in the GRN-write tx. Existing keys (grn_id, po_id, vendor_id,
+// received_by, amount, inventory_value, lines[].sku/qty/uom/unit_price) keep
+// their names.
+func BuildGrnPosted(g GrnPosted) (key string, payload []byte, err error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	data := map[string]any{
-		"grn_id":      grnID,
-		"po_id":       poID,
-		"vendor_id":   vendorID,
-		"received_by": receivedBy,
+		"grn_id":      g.GrnID,
+		"po_id":       g.PoID,
+		"vendor_id":   g.VendorID,
+		"received_by": g.ReceivedBy,
 	}
 	// amount is the monetary value of the received lines (qty × unit price), so
 	// iag-finance can book the GR/IR accrual at goods receipt rather than
@@ -113,18 +136,28 @@ func BuildGrnPosted(grnID, poID, vendorID, receivedBy, receivedValue, inventoryV
 	// against a purchase order: the warehouse movement for the same goods stands
 	// down (see iag-finance SourceDocProcurementGRN), because both booking it
 	// credited GR/IR twice for one delivery.
-	if receivedValue != "" {
-		data["amount"] = receivedValue
+	if g.ReceivedValue != "" {
+		data["amount"] = g.ReceivedValue
 	}
 	// inventory_value is the stockable portion of amount, which finance
 	// capitalises; the remainder is period expense. Only procurement can split
 	// it, because only procurement owns the item master.
-	if inventoryValue != "" {
-		data["inventory_value"] = inventoryValue
+	if g.InventoryValue != "" {
+		data["inventory_value"] = g.InventoryValue
 	}
-	if len(lines) > 0 {
-		raw := make([]map[string]any, 0, len(lines))
-		for _, l := range lines {
+	if g.Currency != "" {
+		data["currency"] = g.Currency
+	}
+	if g.Dept != "" {
+		data["dept"] = g.Dept
+		data["costCenter"] = g.Dept
+	}
+	if g.Quantity != "" {
+		data["quantity"] = g.Quantity
+	}
+	if len(g.Lines) > 0 {
+		raw := make([]map[string]any, 0, len(g.Lines))
+		for _, l := range g.Lines {
 			uom := l.UOM
 			if uom == "" {
 				uom = "ea"
@@ -149,7 +182,114 @@ func BuildGrnPosted(grnID, poID, vendorID, receivedBy, receivedValue, inventoryV
 	if err != nil {
 		return "", nil, err
 	}
-	return grnID, body, nil
+	return g.GrnID, body, nil
+}
+
+// BuildPurchaseRequisitionOutcome constructs the PM material-request outcome
+// (procurement.purchase_requisition.approved/.rejected). PM's consumer reads
+// workspaceOwnerUserId and purchaseRequisitionId (its own "PR-…" id) and
+// dead-letters the event without them, so the caller only emits it when both
+// are known.
+func BuildPurchaseRequisitionOutcome(eventType, procurementReqID, pmPurchaseReqID, workspaceOwnerUserID, actor, budgetID string) (key string, payload []byte, err error) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	data := map[string]any{
+		"purchaseRequisitionId":    pmPurchaseReqID,
+		"procurementRequisitionId": procurementReqID,
+		"workspaceOwnerUserId":     workspaceOwnerUserID,
+		"budgetId":                 budgetID,
+	}
+	switch eventType {
+	case TypePurchaseRequisitionApproved:
+		data["approvedBy"] = actor
+		data["approvedAt"] = now
+	case TypePurchaseRequisitionRejected:
+		data["rejectedBy"] = actor
+		data["rejectedAt"] = now
+	}
+	evt := platformEvent{
+		ID:          uuid.NewString(),
+		Type:        eventType,
+		Time:        now,
+		Source:      Source,
+		SpecVersion: SpecVersion,
+		Data:        data,
+	}
+	body, err := json.Marshal(evt)
+	if err != nil {
+		return "", nil, err
+	}
+	return pmPurchaseReqID, body, nil
+}
+
+// BuildGovernanceRequisitionOutcome constructs
+// procurement.governance_requisition.approved/.rejected for a requisition
+// imported from contract-management (contracts.requisition.approved). The
+// partition key is the governance ref. reason is the rejection note ("" on
+// approval or when none was given).
+func BuildGovernanceRequisitionOutcome(eventType, requisitionRef, procurementReqID, procurementDocNo, actor, reason, budgetID string) (key string, payload []byte, err error) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	data := map[string]any{
+		"requisitionRef":           requisitionRef,
+		"procurementRequisitionId": procurementReqID,
+		"procurementDocNo":         procurementDocNo,
+		"reason":                   reason,
+		"budgetId":                 budgetID,
+	}
+	switch eventType {
+	case TypeGovernanceRequisitionApproved:
+		data["approvedBy"] = actor
+		data["approvedAt"] = now
+	case TypeGovernanceRequisitionRejected:
+		data["rejectedBy"] = actor
+		data["rejectedAt"] = now
+	}
+	evt := platformEvent{
+		ID:          uuid.NewString(),
+		Type:        eventType,
+		Time:        now,
+		Source:      Source,
+		SpecVersion: SpecVersion,
+		Data:        data,
+	}
+	body, err := json.Marshal(evt)
+	if err != nil {
+		return "", nil, err
+	}
+	return requisitionRef, body, nil
+}
+
+// BuildBudgetOvercommitted flags an envelope whose allocation is now below its
+// reservations (pre-committed + committed + spent). Visibility only: nothing
+// already reserved is released.
+func BuildBudgetOvercommitted(s BudgetCommitmentSnapshot, shortfall float64) (key string, payload []byte, err error) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	fmtAmt := func(v float64) string { return strconv.FormatFloat(v, 'f', 2, 64) }
+	data := map[string]any{
+		"budgetId":     s.BudgetID,
+		"code":         s.Code,
+		"period":       s.Period,
+		"dept":         s.Dept,
+		"accountCode":  s.AccountCode,
+		"entityId":     s.EntityID,
+		"allocated":    fmtAmt(s.Allocated),
+		"preCommitted": fmtAmt(s.PreCommitted),
+		"committed":    fmtAmt(s.Committed),
+		"spent":        fmtAmt(s.Spent),
+		"shortfall":    fmtAmt(shortfall),
+	}
+	evt := platformEvent{
+		ID:          uuid.NewString(),
+		Type:        TypeBudgetOvercommitted,
+		Time:        now,
+		Source:      Source,
+		SpecVersion: SpecVersion,
+		Data:        data,
+	}
+	body, err := json.Marshal(evt)
+	if err != nil {
+		return "", nil, err
+	}
+	return s.BudgetID, body, nil
 }
 
 // VendorUpsert carries the vendor master fields propagated across the

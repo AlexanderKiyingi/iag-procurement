@@ -130,11 +130,11 @@ func (p *Procurement) lockRequisitionForApproval(ctx context.Context, tx pgx.Tx,
 		pmOwn     *string
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT id, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id,
+		SELECT id, COALESCE(doc_no, ''), title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id,
 		       pm_requisition_id, pm_workspace_owner, budget_committed, pre_released
 		FROM requisitions WHERE id = $1 FOR UPDATE`, id,
 	).Scan(
-		&out.ID, &out.Title, &out.Dept, &out.Requester, &out.Priority, &out.Status,
+		&out.ID, &out.DocNo, &out.Title, &out.Dept, &out.Requester, &out.Priority, &out.Status,
 		&createdAt, &needed, &out.Total, &out.Currency, &out.BudgetID,
 		&pmReq, &pmOwn, &budgetCommitted, &preReleased,
 	)
@@ -295,7 +295,7 @@ func (p *Procurement) ApproveRequisitionTier(ctx context.Context, id, actor stri
 		if err := p.applyBudgetCommitment(ctx, tx, id, "approved", budgetCommitted, preReleased, req.BudgetID, req.Total); err != nil {
 			return nil, nil, err
 		}
-		if err := p.enqueueRequisitionOutcome(ctx, tx, "approved", id, pmReqID, pmOwner, actor, req.BudgetID); err != nil {
+		if err := p.enqueueRequisitionOutcome(ctx, tx, "approved", id, pmReqID, pmOwner, actor, req.BudgetID, ""); err != nil {
 			return nil, nil, err
 		}
 		req.Status = "approved"
@@ -385,7 +385,7 @@ func (p *Procurement) RejectRequisitionTiered(ctx context.Context, id, actor str
 	if err := p.applyBudgetCommitment(ctx, tx, id, "rejected", budgetCommitted, preReleased, req.BudgetID, req.Total); err != nil {
 		return nil, nil, err
 	}
-	if err := p.enqueueRequisitionOutcome(ctx, tx, "rejected", id, pmReqID, pmOwner, actor, req.BudgetID); err != nil {
+	if err := p.enqueueRequisitionOutcome(ctx, tx, "rejected", id, pmReqID, pmOwner, actor, req.BudgetID, note); err != nil {
 		return nil, nil, err
 	}
 	if err := p.auditTx(ctx, tx, actor, "reject", id, "requisition rejected"); err != nil {

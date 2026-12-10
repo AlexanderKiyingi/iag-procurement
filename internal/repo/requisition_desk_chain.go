@@ -606,7 +606,7 @@ func (p *Procurement) applyDeskTransition(
 			return approvalchain.State{}, err
 		}
 		if err := p.enqueueRequisitionOutcome(
-			ctx, tx, outcome, requisitionID, pmReqID, pmOwner, lastActor(after), req.BudgetID); err != nil {
+			ctx, tx, outcome, requisitionID, pmReqID, pmOwner, lastActor(after), req.BudgetID, after.LastReason()); err != nil {
 			return approvalchain.State{}, err
 		}
 	}

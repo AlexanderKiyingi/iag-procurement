@@ -121,15 +121,15 @@ type patchRfqBody struct {
 }
 
 // validRfqStatuses is the allowed set for a PATCH status transition on an RFQ.
-// The award route sets Awarded itself; it stays in the list so a client that
-// mirrors the award back does not get a 400.
+// "Awarded" is not in it: only POST /rfqs/:id/award may set it, because the
+// award is what raises the PO and books the commitment. A PATCH to Awarded left
+// an RFQ awarded with no PO and no winner check.
 var validRfqStatuses = map[string]bool{
 	// A draft is an RFQ not yet sent to its vendors; the procurement app's
 	// "save as draft" writes exactly this word.
 	"draft":     true,
 	"open":      true,
 	"closed":    true,
-	"awarded":   true,
 	"cancelled": true,
 }
 
@@ -144,8 +144,12 @@ func (a *API) patchRfq(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	if body.Status != nil && strings.EqualFold(strings.TrimSpace(*body.Status), "awarded") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "use POST /rfqs/:id/award"})
+		return
+	}
 	if body.Status != nil && !validRfqStatuses[strings.ToLower(strings.TrimSpace(*body.Status))] {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid status; allowed: draft, open, closed, awarded, cancelled"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid status; allowed: draft, open, closed, cancelled"})
 		return
 	}
 	var duePtr **time.Time

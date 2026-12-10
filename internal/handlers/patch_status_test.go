@@ -80,12 +80,25 @@ func TestPatchRfqRejectsUnknownStatus(t *testing.T) {
 	if code != http.StatusBadRequest {
 		t.Fatalf("code = %d, want 400 (body %v)", code, out)
 	}
-	if out["error"] != "invalid status; allowed: draft, open, closed, awarded, cancelled" {
+	if out["error"] != "invalid status; allowed: draft, open, closed, cancelled" {
 		t.Fatalf("error = %v", out["error"])
 	}
-	for _, st := range []string{"draft", "open", "closed", "awarded", "cancelled", "Open", " Closed "} {
+	for _, st := range []string{"draft", "open", "closed", "cancelled", "Open", " Closed "} {
 		if !validRfqStatuses[strings.ToLower(strings.TrimSpace(st))] {
 			t.Errorf("%q should be an allowed RFQ status", st)
+		}
+	}
+}
+
+// Awarded is reachable only through POST /rfqs/:id/award, which raises the PO.
+func TestPatchRfqRefusesAwarded(t *testing.T) {
+	a := statusTestAPI()
+	r := gin.New()
+	r.PATCH("/rfqs/:id", a.patchRfq)
+	for _, st := range []string{"awarded", "Awarded", " AWARDED "} {
+		code, out := doPatch(t, r, "/rfqs/rfq-1", `{"status":"`+st+`"}`)
+		if code != http.StatusBadRequest || out["error"] != "use POST /rfqs/:id/award" {
+			t.Fatalf("status %q: code=%d body=%v, want 400 use POST /rfqs/:id/award", st, code, out)
 		}
 	}
 }

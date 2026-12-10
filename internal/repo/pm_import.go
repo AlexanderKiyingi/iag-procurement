@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,15 +16,63 @@ import (
 
 var ErrPMRequisitionExists = errors.New("pm requisition already imported")
 
-// ImportPMRequisition creates a procurement requisition from a PM workspace event (idempotent on pmID).
-// pmOwnerUserID is stored so approval/rejection events can route back to the originating PM workspace.
-func (p *Procurement) ImportPMRequisition(
-	ctx context.Context,
-	pmID, pmOwnerUserID, title, dept, requester, priority, status string,
-	total float64,
-	currency, budgetID, payee, justification, sourceEventID string,
-) (*models.Requisition, error) {
-	pmID = strings.TrimSpace(pmID)
+// PM import kinds, stored in requisitions.pm_kind so the outcome event can be
+// routed to the PM handler that owns the id space.
+const (
+	PMKindCash       = "cash"       // pm.requisition.submitted (numeric PM id)
+	PMKindPurchase   = "purchase"   // pm.purchase_requisition.submitted ("PR-…")
+	PMKindGovernance = "governance" // contracts.requisition.approved (no PM workspace)
+)
+
+// pmImportKind returns the stored kind, inferring it for rows imported before
+// the column existed: a numeric PM id is a cash request, no workspace owner is a
+// governance import, anything else is a material (purchase) request.
+func pmImportKind(stored, pmReqID, pmOwner string) string {
+	if k := strings.TrimSpace(stored); k != "" {
+		return k
+	}
+	pmReqID = strings.TrimSpace(pmReqID)
+	if pmReqID == "" {
+		return ""
+	}
+	if strings.TrimSpace(pmOwner) == "" {
+		return PMKindGovernance
+	}
+	if _, err := strconv.Atoi(pmReqID); err == nil {
+		return PMKindCash
+	}
+	return PMKindPurchase
+}
+
+// PMImport is one upstream request to import as a requisition.
+type PMImport struct {
+	PMID          string // idempotency key (PM id or governance number)
+	OwnerUserID   string // PM workspace owner; empty for governance
+	Kind          string // PMKindCash | PMKindPurchase | PMKindGovernance
+	Title         string
+	Dept          string
+	Requester     string
+	Priority      string
+	Status        string
+	Total         float64
+	Currency      string
+	BudgetID      string
+	Payee         string
+	Justification string
+	SourceEventID string
+}
+
+// ImportPMRequisition creates a procurement requisition from a PM workspace or
+// governance event (idempotent on PMID). The owner is stored so approval and
+// rejection events can route back to the originating PM workspace, and the kind
+// so they use the event PM expects for that id space.
+func (p *Procurement) ImportPMRequisition(ctx context.Context, in PMImport) (*models.Requisition, error) {
+	pmID := strings.TrimSpace(in.PMID)
+	pmOwnerUserID := in.OwnerUserID
+	title, dept, requester, priority, status := in.Title, in.Dept, in.Requester, in.Priority, in.Status
+	total, currency, budgetID := in.Total, in.Currency, in.BudgetID
+	payee, justification, sourceEventID := in.Payee, in.Justification, in.SourceEventID
+	kind := pmImportKind(in.Kind, pmID, pmOwnerUserID)
 	if pmID == "" {
 		return nil, fmt.Errorf("pm requisition id required")
 	}
@@ -45,7 +94,10 @@ func (p *Procurement) ImportPMRequisition(
 	if status == "" {
 		status = "Pending Approval"
 	}
-	if strings.TrimSpace(budgetID) == "" {
+	// Governance imports may arrive with no budget: they are stored and
+	// approval refuses them (no envelope), so contract-management still hears an
+	// outcome. PM imports keep refusing, as before.
+	if strings.TrimSpace(budgetID) == "" && kind != PMKindGovernance {
 		return nil, ErrNoBudget
 	}
 
@@ -68,10 +120,10 @@ func (p *Procurement) ImportPMRequisition(
 	}
 	var id string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id, pm_requisition_id, pm_workspace_owner, payee, justification)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
-		docNo, title, dept, requester, priority, status, createdDay, total, currency, budgetID, pmID, pmOwnerArg,
-		strings.TrimSpace(payee), strings.TrimSpace(justification),
+		INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id, pm_requisition_id, pm_workspace_owner, payee, justification, pm_kind)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,$8,$9,NULLIF($10,'')::uuid,$11,$12,$13,$14,$15) RETURNING id`,
+		docNo, title, dept, requester, priority, status, createdDay, total, currency, strings.TrimSpace(budgetID), pmID, pmOwnerArg,
+		strings.TrimSpace(payee), strings.TrimSpace(justification), kind,
 	).Scan(&id); err != nil {
 		return nil, err
 	}
@@ -91,6 +143,7 @@ func (p *Procurement) ImportPMRequisition(
 
 	return &models.Requisition{
 		ID:        id,
+		DocNo:     docNo,
 		Title:     title,
 		Dept:      dept,
 		Requester: requester,

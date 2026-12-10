@@ -241,12 +241,12 @@ func (p *Procurement) UpdateRequisition(
 	)
 	out := models.Requisition{}
 	if err := tx.QueryRow(ctx, `
-		SELECT id, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id,
+		SELECT id, COALESCE(doc_no, ''), title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id,
 		       pm_requisition_id, pm_workspace_owner, budget_committed, pre_released, notes,
 		       origin_system, origin_ref
 		FROM requisitions WHERE id = $1`, id,
 	).Scan(
-		&out.ID, &out.Title, &out.Dept, &out.Requester, &out.Priority, &out.Status,
+		&out.ID, &out.DocNo, &out.Title, &out.Dept, &out.Requester, &out.Priority, &out.Status,
 		&createdAt, &needed, &out.Total, &out.Currency, &out.BudgetID,
 		&pmReqID, &pmOwner, &budgetCommitted, &preReleased, &out.Notes,
 		&out.OriginSystem, &out.OriginRef,
@@ -273,7 +273,7 @@ func (p *Procurement) UpdateRequisition(
 			if err := p.applyBudgetCommitment(ctx, tx, out.ID, outcome, budgetCommitted, preReleased, out.BudgetID, out.Total); err != nil {
 				return nil, err
 			}
-			if err := p.enqueueRequisitionOutcome(ctx, tx, outcome, out.ID, deref(pmReqID), deref(pmOwner), auditUser, out.BudgetID); err != nil {
+			if err := p.enqueueRequisitionOutcome(ctx, tx, outcome, out.ID, deref(pmReqID), deref(pmOwner), auditUser, out.BudgetID, ""); err != nil {
 				return nil, err
 			}
 		}

@@ -124,6 +124,7 @@ func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, reques
 
 	out := models.Requisition{
 		ID:        id,
+		DocNo:     docNo,
 		Title:     title,
 		Dept:      dept,
 		Requester: requester,
@@ -227,6 +228,7 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 
 	out := models.Po{
 		ID:            id,
+		DocNo:         docNo,
 		VendorID:      vendorID,
 		Title:         title,
 		Total:         total,

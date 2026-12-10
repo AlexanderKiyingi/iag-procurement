@@ -16,6 +16,18 @@ const (
 	// Event types procurement emits on iag.commercial.
 	TypeRequisitionApproved = "procurement.requisition.approved"
 	TypeRequisitionRejected = "procurement.requisition.rejected"
+	// The Project Manager *material* request outcome. PM keys these on its own
+	// purchaseRequisitionId ("PR-2026-0001"), which is a different id space
+	// from the cash requisition events above.
+	TypePurchaseRequisitionApproved = "procurement.purchase_requisition.approved"
+	TypePurchaseRequisitionRejected = "procurement.purchase_requisition.rejected"
+	// The contract-management governance requisition outcome, keyed on the
+	// governance requisition ref procurement imported it under.
+	TypeGovernanceRequisitionApproved = "procurement.governance_requisition.approved"
+	TypeGovernanceRequisitionRejected = "procurement.governance_requisition.rejected"
+	// TypeBudgetOvercommitted flags an envelope whose allocation fell below
+	// what is already reserved against it (finance cut the plan line).
+	TypeBudgetOvercommitted = "procurement.budget.overcommitted"
 	TypeInvoiceReceived     = "procurement.invoice.received"
 	TypeGrnPosted           = "procurement.grn.posted"
 	// TypeBudgetCommitmentChanged is a snapshot of a procurement envelope's
@@ -94,6 +106,7 @@ type GrnPostedLine struct {
 	// intake for weighted-average costing instead of receiving it unpriced.
 	UnitPrice float64 `json:"unit_price"`
 }
+
 // All procurement domain events (requisition approval/rejection, invoice
 // received, GRN posted) are built by the Build* helpers in outbox_bridge.go and
 // enqueued transactionally by the repo, then drained here by DispatchOutbox.
