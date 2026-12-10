@@ -96,3 +96,27 @@ func strChanged(next *string, cur string) bool {
 func floatChanged(next *float64, cur float64) bool {
 	return next != nil && math.Abs(*next-cur) > 0.005
 }
+
+// assertRequisitionOrderable refuses a PO (create or RFQ award) against a
+// linked requisition that has not cleared procurement approval. "Ordered" is
+// accepted so a requisition can be split across several POs. A PO with no
+// linked requisition is left to the budget gate.
+func assertRequisitionOrderable(ctx context.Context, tx pgx.Tx, reqID string) error {
+	reqID = strings.TrimSpace(reqID)
+	if reqID == "" {
+		return nil
+	}
+	var status string
+	err := tx.QueryRow(ctx, `SELECT status FROM requisitions WHERE id::text = $1`, reqID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: requisition %s does not exist", ErrInvalidArgument, reqID)
+	}
+	if err != nil {
+		return err
+	}
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "approved", "ordered":
+		return nil
+	}
+	return fmt.Errorf("%w: requisition %s is %s; a purchase order needs an approved requisition", ErrInvalidArgument, reqID, status)
+}

@@ -179,6 +179,9 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 	} else if suspended {
 		return nil, ErrSupplierSuspended
 	}
+	if err := assertRequisitionOrderable(ctx, tx, requisitionID); err != nil {
+		return nil, err
+	}
 
 	var id string
 	if err := tx.QueryRow(ctx, `

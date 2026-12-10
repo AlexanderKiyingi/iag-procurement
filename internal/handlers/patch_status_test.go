@@ -102,3 +102,30 @@ func TestPatchRfqRefusesAwarded(t *testing.T) {
 		}
 	}
 }
+
+// Only the manual PO moves pass the handler; approval and receipt statuses go
+// on to the repo, which refuses them unless they re-send the current status.
+func TestPatchPurchaseOrderStatusSet(t *testing.T) {
+	a := statusTestAPI()
+	r := gin.New()
+	r.PATCH("/purchase-orders/:id", a.patchPurchaseOrder)
+	for _, st := range []string{"ordered", "closed", "bogus"} {
+		code, out := doPatch(t, r, "/purchase-orders/po-1", `{"status":"`+st+`"}`)
+		if code != http.StatusBadRequest || out["error"] != "invalid status; allowed: Draft, Pending Approval, Cancelled" {
+			t.Fatalf("status %q: %d %v", st, code, out)
+		}
+	}
+}
+
+// The approval-chain routes coexist with /requisitions/:id/... in gin's tree.
+func TestApprovalChainRoutesRegister(t *testing.T) {
+	r := gin.New()
+	h := func(*gin.Context) {}
+	r.GET("/requisitions/approval-chains", h)
+	r.GET("/requisitions/approval-chains/:chain", h)
+	r.GET("/approval-chains/:chain", h)
+	r.GET("/requisitions/:id/desk", h)
+	r.GET("/purchase-orders/:id", h)
+	r.GET("/purchase-orders/:id/approval", h)
+	r.POST("/purchase-orders/:id/approve", h)
+}

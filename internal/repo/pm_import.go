@@ -148,17 +148,17 @@ func (p *Procurement) ImportPMRequisition(ctx context.Context, in PMImport) (*mo
 	}
 
 	return &models.Requisition{
-		ID:        id,
-		DocNo:     docNo,
-		Title:     title,
-		Dept:      dept,
-		Requester: requester,
-		Priority:  priority,
-		Status:    status,
-		CreatedAt: createdDay.Format("2006-01-02"),
-		Total:     total,
-		Currency:  currency,
-		BudgetID:  budgetID,
+		ID:               id,
+		DocNo:            docNo,
+		Title:            title,
+		Dept:             dept,
+		Requester:        requester,
+		Priority:         priority,
+		Status:           status,
+		CreatedAt:        createdDay.Format("2006-01-02"),
+		Total:            total,
+		Currency:         currency,
+		BudgetID:         budgetID,
 		UpstreamApproval: in.Upstream,
 		PMRequisitionID:  pmID,
 	}, nil

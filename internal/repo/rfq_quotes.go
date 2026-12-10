@@ -154,6 +154,19 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, bu
 		return nil, err
 	}
 
+	// Award raises a PO: the supplier must not be suspended and the source
+	// requisition must be approved, exactly as for a hand-raised PO.
+	if suspended, err := supplierSuspended(ctx, tx, qVendor); err != nil {
+		return nil, err
+	} else if suspended {
+		return nil, ErrSupplierSuspended
+	}
+	if reqID != nil {
+		if err := assertRequisitionOrderable(ctx, tx, *reqID); err != nil {
+			return nil, err
+		}
+	}
+
 	// Budget: explicit wins, else inherit the source requisition's budget.
 	budgetID = strings.TrimSpace(budgetID)
 	if budgetID == "" && reqID != nil {

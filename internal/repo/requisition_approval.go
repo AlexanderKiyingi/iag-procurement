@@ -235,9 +235,8 @@ func (p *Procurement) ApproveRequisitionTier(ctx context.Context, id, actor stri
 	if err != nil {
 		return nil, nil, err
 	}
-	switch strings.ToLower(strings.TrimSpace(req.Status)) {
-	case "approved", "rejected", "ordered", "closed":
-		return nil, nil, fmt.Errorf("%w: requisition is %s and can no longer be approved", ErrInvalidArgument, req.Status)
+	if err := p.assertTierApprovable(ctx, tx, id, req.Status, "approved"); err != nil {
+		return nil, nil, err
 	}
 	// Segregation of duties: the requester may not approve their own requisition.
 	if sameActor(actor, req.Requester) {
@@ -344,9 +343,8 @@ func (p *Procurement) RejectRequisitionTiered(ctx context.Context, id, actor str
 	if err != nil {
 		return nil, nil, err
 	}
-	switch strings.ToLower(strings.TrimSpace(req.Status)) {
-	case "approved", "rejected", "ordered", "closed":
-		return nil, nil, fmt.Errorf("%w: requisition is %s and can no longer be rejected", ErrInvalidArgument, req.Status)
+	if err := p.assertTierApprovable(ctx, tx, id, req.Status, "rejected"); err != nil {
+		return nil, nil, err
 	}
 
 	tiers, err := p.listApprovalTiersTx(ctx, tx)
@@ -397,4 +395,22 @@ func (p *Procurement) RejectRequisitionTiered(ctx context.Context, id, actor str
 	}
 	req.Status = "rejected"
 	return &req, buildProgress(required, approved, false), nil
+}
+
+// assertTierApprovable is the tier endpoint's state allow-list: only a
+// requisition in "pending approval" can be signed or rejected there (the old
+// deny-list let drafts, cancelled and returned requisitions through), and one
+// already on a desk chain must finish on it.
+func (p *Procurement) assertTierApprovable(ctx context.Context, tx pgx.Tx, id, status, verb string) error {
+	if !strings.EqualFold(strings.TrimSpace(status), "pending approval") {
+		return fmt.Errorf("%w: requisition is %s and cannot be %s here (only Pending Approval)", ErrInvalidArgument, status, verb)
+	}
+	var onDesk bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM requisition_approval_state WHERE requisition_id = $1)`, id).Scan(&onDesk); err != nil {
+		return err
+	}
+	if onDesk {
+		return fmt.Errorf("%w: requisition is on a desk chain; use the desk endpoints", ErrConflict)
+	}
+	return nil
 }

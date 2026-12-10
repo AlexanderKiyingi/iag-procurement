@@ -444,16 +444,23 @@ type patchPoBody struct {
 	RequisitionID *string          `json:"requisitionId"` // if present and empty: clear
 }
 
-// validPoStatuses is the allowed set for a PATCH status transition on a PO.
+// validPoStatuses is the allowed set for a PATCH status on a PO: the manual
+// moves only. Approved/Rejected come from POST /purchase-orders/:id/approve and
+// /reject, and receipt statuses are computed from goods receipts.
 var validPoStatuses = map[string]bool{
 	"draft":            true,
 	"pending approval": true,
-	"approved":         true,
-	"rejected":         true,
-	"ordered":          true,
-	"received":         true,
-	"closed":           true,
 	"cancelled":        true,
+}
+
+// poActionStatuses are refused on PATCH with a pointer to the actions. The
+// repo lets a PATCH that re-sends the PO's current status through, so a client
+// saving the whole record is not refused.
+var poActionStatuses = map[string]bool{
+	"approved":           true,
+	"rejected":           true,
+	"received":           true,
+	"partially received": true,
 }
 
 func (a *API) patchPurchaseOrder(c *gin.Context) {
@@ -467,9 +474,12 @@ func (a *API) patchPurchaseOrder(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if body.Status != nil && !validPoStatuses[strings.ToLower(strings.TrimSpace(*body.Status))] {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid status; allowed: draft, pending approval, approved, rejected, ordered, received, closed, cancelled"})
-		return
+	if body.Status != nil {
+		st := strings.ToLower(strings.TrimSpace(*body.Status))
+		if !validPoStatuses[st] && !poActionStatuses[st] {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid status; allowed: Draft, Pending Approval, Cancelled"})
+			return
+		}
 	}
 	var exPtr **time.Time
 	if body.ExpectedDate != nil {

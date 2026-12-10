@@ -131,6 +131,8 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/requisitions/by-origin", a.getRequisitionByOrigin)
 				// Desk-based approval, alongside the amount-band tiers above.
 				data.GET("/requisitions/approval-chains", a.listApprovalChains)
+				data.GET("/requisitions/approval-chains/:chain", a.getApprovalChain)
+				data.GET("/approval-chains/:chain", a.getApprovalChain)
 				data.GET("/admin/approval-chains", a.listDeskMatrix)
 				data.GET("/requisitions/:id/desk", a.getRequisitionDeskProgress)
 				// The queue: what is waiting on the caller's own desks.
@@ -139,6 +141,7 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/rfqs/:id/quotes", a.listRfqQuotes)
 				data.GET("/purchase-orders", a.listPOs)
 				data.GET("/purchase-orders/:id", a.getPurchaseOrder)
+				data.GET("/purchase-orders/:id/approval", a.getPurchaseOrderApproval)
 				data.GET("/orders", a.listPOs)
 				data.GET("/grns", a.listGrns)
 				data.GET("/invoices", a.listInvoices)
@@ -171,6 +174,8 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.POST("/admin/approval-chains/reload", middleware.RequirePermission(rbac.ManageApprovalChains), a.reloadDeskChains)
 			mut.POST("/purchase-orders", middleware.RequirePermission(rbac.AddPurchaseOrder), a.postPurchaseOrder)
 			mut.PATCH("/purchase-orders/:id", middleware.RequirePermission(rbac.ChangePurchaseOrder), a.patchPurchaseOrder)
+			mut.POST("/purchase-orders/:id/approve", requireAnyPOApprovalPerm(), a.approvePurchaseOrder)
+			mut.POST("/purchase-orders/:id/reject", requireAnyPOApprovalPerm(), a.rejectPurchaseOrder)
 			mut.DELETE("/purchase-orders/:id", middleware.RequirePermission(rbac.DeletePurchaseOrder), a.deletePurchaseOrder)
 			mut.POST("/vendors", middleware.RequirePermission(rbac.AddVendor), a.postVendor)
 			mut.PATCH("/vendors/:id", middleware.RequirePermission(rbac.ChangeVendor), a.patchVendor)

@@ -713,9 +713,38 @@ func (p *Procurement) UpdatePurchaseOrder(
 		return nil, err
 	}
 
-	// Segregation of duties: the creator may not approve their own PO.
-	if status != nil && strings.EqualFold(strings.TrimSpace(*status), "approved") && sameActor(auditUser, createdBy) {
-		return nil, fmt.Errorf("%w: creator cannot approve their own purchase order", ErrForbidden)
+	// Status: a PATCH may only make the manual moves in poManualTransitions.
+	// Approved/Rejected come from POST /purchase-orders/:id/approve|reject and
+	// receipt statuses are computed, so setting them returns 400. Re-sending
+	// the current status is not a change.
+	_ = createdBy // segregation of duties now lives in ApprovePurchaseOrder
+	curLower := strings.ToLower(strings.TrimSpace(curStatus))
+	if status != nil {
+		next := strings.ToLower(strings.TrimSpace(*status))
+		if next == curLower {
+			status = nil
+		} else {
+			if poComputedStatuses[next] {
+				return nil, ErrPOStatusViaActions
+			}
+			if !poManualTransitions[curLower][next] {
+				return nil, fmt.Errorf("%w: a purchase order cannot move from %s to %s", ErrConflict, curStatus, strings.TrimSpace(*status))
+			}
+			canon := map[string]string{"draft": "Draft", "pending approval": "Pending Approval", "cancelled": "Cancelled"}[next]
+			status = &canon
+		}
+	}
+	var anyReceived bool
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE(BOOL_OR(received_qty > 0), FALSE) OR $2 > 0 FROM po_lines WHERE po_id = $1`, id, spentRecognized,
+	).Scan(&anyReceived); err != nil {
+		return nil, err
+	}
+	if lines != nil && anyReceived {
+		return nil, fmt.Errorf("%w: purchase order has receipts; its lines can no longer be edited", ErrConflict)
+	}
+	if status != nil && *status == "Cancelled" && anyReceived {
+		return nil, fmt.Errorf("%w: purchase order has receipts and cannot be cancelled", ErrConflict)
 	}
 
 	// If lines are provided, replace and recompute total.
@@ -780,6 +809,35 @@ func (p *Procurement) UpdatePurchaseOrder(
 		if _, err := tx.Exec(ctx, `UPDATE vendors SET open_pos = open_pos + 1 WHERE id = $1`, newVendor); err != nil {
 			return nil, err
 		}
+	}
+
+	// A changed total sends an approved (or part-signed) PO back for approval
+	// with its signatures cleared; so does a resubmission.
+	if (totalPtr != nil && floatChanged(totalPtr, curTotal)) || (status != nil && *status == "Pending Approval") {
+		if err := voidPOSignatures(ctx, tx, id); err != nil {
+			return nil, err
+		}
+		if curLower == "approved" && (status == nil || *status != "Cancelled") {
+			if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET status = 'Pending Approval' WHERE id = $1`, id); err != nil {
+				return nil, err
+			}
+		}
+	}
+	// A rejected/released PO resubmitted for approval books its encumbrance again.
+	if status != nil && *status == "Pending Approval" && !budgetCommitted {
+		newTotal := curTotal
+		if totalPtr != nil {
+			newTotal = *totalPtr
+		}
+		budgetForPO := poBudgetID
+		if budgetID != nil {
+			budgetForPO = strings.TrimSpace(*budgetID)
+		}
+		if err := p.applyPOEncumbrance(ctx, tx, id, budgetForPO, "", newTotal); err != nil {
+			return nil, err
+		}
+		budgetCommitted = false // the sync below must not move it again
+		poBudgetID = ""
 	}
 
 	// Keep the firm encumbrance (stage 2) in sync with status/total edits.

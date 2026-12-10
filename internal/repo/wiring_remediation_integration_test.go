@@ -290,6 +290,10 @@ func TestFormFieldsRoundTripOnRequisitionContractAndLinks(t *testing.T) {
 	}
 
 	// PO raised for the requisition returns the link, and PATCH can clear it.
+	// A PO needs an approved requisition (plan 2.5).
+	if _, _, err := p.ApproveRequisitionTier(ctx, req.ID, "approver-"+uuid.NewString(), func(string) bool { return true }, ""); err != nil {
+		t.Fatalf("approve requisition: %v", err)
+	}
 	po, err := p.CreatePurchaseOrder(ctx, vendorID, "Linked PO", "", budgetID, req.ID, nil,
 		[]models.PoLine{{ItemID: itemID, Qty: 1, Price: 50}}, actor)
 	if err != nil {
