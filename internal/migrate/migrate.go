@@ -131,6 +131,9 @@ func migrationFiles() []string {
 		"032_form_fields.sql",
 		"033_vendor_quality.sql",
 		"034_finance_budget_mirror.sql",
+		"035_budget_alerts.sql",
+		"036_budget_currency.sql",
+		"037_budget_control_fixes.sql",
 	}
 }
 

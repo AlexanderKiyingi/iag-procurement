@@ -201,11 +201,12 @@ func (p *Procurement) CreateBudget(ctx context.Context, code, period string, all
 	}
 	defer tx.Rollback(ctx)
 
+	periodEnd := periodEndArg(period)
 	var id string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO budgets (code, period, allocated, committed, spent, remaining, dept)
-		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-		code, period, allocated, committed, spent, remaining, dept,
+		INSERT INTO budgets (code, period, allocated, committed, spent, remaining, dept, period_end)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8::date) RETURNING id`,
+		code, period, allocated, committed, spent, remaining, dept, periodEnd,
 	).Scan(&id); err != nil {
 		return nil, err
 	}
@@ -222,10 +223,14 @@ func (p *Procurement) CreateBudget(ctx context.Context, code, period string, all
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return &models.Budget{
+	out := &models.Budget{
 		ID: id, Code: code, Period: period, Allocated: allocated,
 		Committed: committed, Spent: spent, Remaining: remaining, Dept: dept,
-	}, nil
+	}
+	if pe, ok := DerivePeriodEnd(period); ok {
+		out.PeriodEnd = pe.Format("2006-01-02")
+	}
+	return out, nil
 }
 
 // CreateRfq inserts an RFQ row and audit trail entry.

@@ -21,9 +21,7 @@ func (p *Procurement) CreateRfqQuote(ctx context.Context, rfqID, vendorID string
 	if amount < 0 {
 		return nil, fmt.Errorf("%w: amount cannot be negative", ErrInvalidArgument)
 	}
-	if currency == "" {
-		currency = "USD"
-	}
+	currency = currencyOrBase(currency) // blank = platform base (was USD)
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {

@@ -21,6 +21,8 @@ var deptAliases = map[string]string{
 	"log":               "LOG",
 	"logistics":         "LOG",
 	"operations":        "LOG",
+	"mkt":               "MKT",
+	"marketing":         "MKT",
 }
 
 // CanonicalDeptCode returns the finance cost-centre code for a dept string,
@@ -35,7 +37,7 @@ func CanonicalDeptCode(raw string) string {
 	}
 	upper := strings.ToUpper(s)
 	switch upper {
-	case "HR", "PROD", "MAINT", "QC", "LOG":
+	case "HR", "PROD", "MAINT", "QC", "LOG", "MKT":
 		return upper
 	}
 	return s
@@ -74,6 +76,8 @@ func deptMatchCandidates(raw string) []string {
 		add("Logistics")
 	case "HR":
 		add("Human Resources")
+	case "MKT":
+		add("Marketing")
 	}
 	return out
 }

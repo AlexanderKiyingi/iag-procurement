@@ -211,22 +211,35 @@ func BuildVendorUpserted(v VendorUpsert) (key string, payload []byte, err error)
 
 // BuildBudgetCommitmentChanged snapshots a procurement budget envelope for
 // finance (read model). Amounts are decimal strings.
-func BuildBudgetCommitmentChanged(
-	budgetID, code, period, dept string,
-	allocated, preCommitted, committed, spent, remaining float64,
-) (key string, payload []byte, err error) {
+// BudgetCommitmentSnapshot is an envelope's balances for
+// procurement.budget.commitment_changed. AccountCode / EntityID are parsed from
+// FIN:… codes (” for legacy envelopes); CarriedIn is the period-close
+// carry-forward included in Allocated; Closed marks a closed period.
+type BudgetCommitmentSnapshot struct {
+	BudgetID, Code, Period, Dept, AccountCode, EntityID  string
+	Allocated, PreCommitted, Committed, Spent, Remaining float64
+	CarriedIn                                            float64
+	Closed                                               bool
+}
+
+func BuildBudgetCommitmentChanged(s BudgetCommitmentSnapshot) (key string, payload []byte, err error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	fmtAmt := func(v float64) string { return strconv.FormatFloat(v, 'f', 2, 64) }
+	budgetID := s.BudgetID
 	data := map[string]any{
-		"budgetId":     budgetID,
-		"code":         code,
-		"period":       period,
-		"dept":         dept,
-		"allocated":    fmtAmt(allocated),
-		"preCommitted": fmtAmt(preCommitted),
-		"committed":    fmtAmt(committed),
-		"spent":        fmtAmt(spent),
-		"remaining":    fmtAmt(remaining),
+		"budgetId":     s.BudgetID,
+		"code":         s.Code,
+		"period":       s.Period,
+		"dept":         s.Dept,
+		"accountCode":  s.AccountCode,
+		"entityId":     s.EntityID,
+		"allocated":    fmtAmt(s.Allocated),
+		"preCommitted": fmtAmt(s.PreCommitted),
+		"committed":    fmtAmt(s.Committed),
+		"spent":        fmtAmt(s.Spent),
+		"remaining":    fmtAmt(s.Remaining),
+		"carriedIn":    fmtAmt(s.CarriedIn),
+		"closed":       s.Closed,
 	}
 	evt := platformEvent{
 		ID:          uuid.NewString(),

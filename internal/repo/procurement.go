@@ -80,9 +80,7 @@ func newDocNo(prefix string) string {
 
 // CreateRequisition inserts a requisition and an audit trail row.
 func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, requester, priority, status string, neededBy *time.Time, total float64, currency, budgetID, notes, auditUser string) (*models.Requisition, error) {
-	if currency == "" {
-		currency = "USD"
-	}
+	currency = currencyOrBase(currency) // blank = platform base (was USD)
 	if priority == "" {
 		priority = "Medium"
 	}
@@ -148,9 +146,7 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 	if len(lines) == 0 {
 		return nil, fmt.Errorf("at least one line item is required")
 	}
-	if currency == "" {
-		currency = "USD"
-	}
+	currency = currencyOrBase(currency) // blank = platform base (was USD)
 	var total float64
 	for _, ln := range lines {
 		if ln.Qty <= 0 || ln.Price < 0 {
