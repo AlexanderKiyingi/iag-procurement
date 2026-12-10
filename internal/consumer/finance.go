@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/segmentio/kafka-go"
+	"github.com/shopspring/decimal"
 
 	"iag-procurement/backend/internal/repo"
 )
@@ -187,7 +188,9 @@ func (c *Finance) handleBudgetUpserted(ctx context.Context, env financeEnvelope)
 		cc = strings.TrimSpace(d.CostCenterID) // last resort; ResolveBudgetForDept wants a code
 	}
 	cc = repo.CanonicalDeptCode(cc)
-	amount, err := strconv.ParseFloat(strings.TrimSpace(d.Amount), 64)
+	// Parsed as an exact decimal: the plan amount is the envelope ceiling, and
+	// a float here would make every later overspend comparison inexact.
+	amount, err := decimal.NewFromString(strings.TrimSpace(d.Amount))
 	if err != nil {
 		log.Printf("procurement: dropping finance budget with bad amount %q", d.Amount)
 		return c.repo.MarkEventProcessed(ctx, env.ID)
@@ -214,8 +217,8 @@ func (c *Finance) handleBudgetUpserted(ctx context.Context, env financeEnvelope)
 	if err != nil {
 		return err
 	}
-	log.Printf("procurement: mirrored finance budget code=%s dept=%s plan=%.2f allocated=%.2f v%d id=%s",
-		code, cc, amount, b.Allocated, d.Version, b.ID)
+	log.Printf("procurement: mirrored finance budget code=%s dept=%s plan=%s allocated=%.2f v%d id=%s",
+		code, cc, amount.StringFixed(2), b.Allocated, d.Version, b.ID)
 	if env.ID != "" {
 		return c.repo.MarkEventProcessed(ctx, env.ID)
 	}

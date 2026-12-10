@@ -68,7 +68,8 @@ func (p *Procurement) poSignatures(ctx context.Context, q querier, poID string) 
 // poBaseTotal is the PO total in base currency at its frozen rate (or the
 // current one when it was never stamped); bands are in base.
 func (p *Procurement) poBaseTotal(ctx context.Context, tx pgx.Tx, poID string, total float64) (float64, error) {
-	return p.stampedBaseAmount(ctx, tx, "purchase_orders", poID, total, false)
+	base, err := p.stampedBaseAmount(ctx, tx, "purchase_orders", poID, money(total), false)
+	return moneyFloat(base), err
 }
 
 func buildPOApproval(required []ApprovalTier, signed []POSignature, complete bool) *POApproval {
@@ -303,7 +304,7 @@ func (p *Procurement) RejectPurchaseOrder(ctx context.Context, poID, actor strin
 		return nil, nil, err
 	}
 	if committed {
-		if err := p.releasePOEncumbrance(ctx, tx, poID, budgetID, total, spentRecognized); err != nil {
+		if err := p.releasePOEncumbrance(ctx, tx, poID, budgetID, money(total), money(spentRecognized)); err != nil {
 			return nil, nil, err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET budget_committed = FALSE WHERE id::text = $1`, poID); err != nil {

@@ -139,7 +139,7 @@ func TestRequisitionFXIsFrozenAtApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.applyBudgetCommitment(ctx, tx, req.ID, "rejected", true, false, budgetID, 10); err != nil {
+	if err := p.applyBudgetCommitment(ctx, tx, req.ID, "rejected", true, false, budgetID, money(10)); err != nil {
 		t.Fatalf("release: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -165,7 +165,7 @@ func TestReservationNeedsOpenEnvelope(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		return p.applyBudgetCommitment(ctx, tx, uuid.NewString(), "approved", false, false, budgetID, 10)
+		return p.applyBudgetCommitment(ctx, tx, uuid.NewString(), "approved", false, false, budgetID, money(10))
 	}
 	t.Setenv("PROCUREMENT_REQUIRE_BUDGET", "")
 	if err := try(""); !errors.Is(err, ErrNoBudgetEnvelope) {
@@ -197,7 +197,7 @@ func TestCarryAndFinanceMirrorCompose(t *testing.T) {
 
 	mirror := func(code, period string, amount float64, version int64) error {
 		_, err := p.UpsertBudgetFromFinance(ctx, FinancePlanLine{
-			Code: code, Period: period, Amount: amount, Dept: dept, Account: "5000", EntityID: entity, Version: version,
+			Code: code, Period: period, Amount: money(amount), Dept: dept, Account: "5000", EntityID: entity, Version: version,
 		})
 		return err
 	}

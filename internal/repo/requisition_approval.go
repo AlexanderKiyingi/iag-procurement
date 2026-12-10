@@ -291,7 +291,7 @@ func (p *Procurement) ApproveRequisitionTier(ctx context.Context, id, actor stri
 		if _, err := tx.Exec(ctx, `UPDATE requisitions SET status = 'approved' WHERE id = $1`, id); err != nil {
 			return nil, nil, err
 		}
-		if err := p.applyBudgetCommitment(ctx, tx, id, "approved", budgetCommitted, preReleased, req.BudgetID, req.Total); err != nil {
+		if err := p.applyBudgetCommitment(ctx, tx, id, "approved", budgetCommitted, preReleased, req.BudgetID, money(req.Total)); err != nil {
 			return nil, nil, err
 		}
 		if err := p.enqueueRequisitionOutcome(ctx, tx, "approved", id, pmReqID, pmOwner, actor, req.BudgetID, ""); err != nil {
@@ -380,7 +380,7 @@ func (p *Procurement) RejectRequisitionTiered(ctx context.Context, id, actor str
 	if _, err := tx.Exec(ctx, `UPDATE requisitions SET status = 'rejected' WHERE id = $1`, id); err != nil {
 		return nil, nil, err
 	}
-	if err := p.applyBudgetCommitment(ctx, tx, id, "rejected", budgetCommitted, preReleased, req.BudgetID, req.Total); err != nil {
+	if err := p.applyBudgetCommitment(ctx, tx, id, "rejected", budgetCommitted, preReleased, req.BudgetID, money(req.Total)); err != nil {
 		return nil, nil, err
 	}
 	if err := p.enqueueRequisitionOutcome(ctx, tx, "rejected", id, pmReqID, pmOwner, actor, req.BudgetID, note); err != nil {

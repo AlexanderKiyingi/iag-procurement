@@ -308,7 +308,7 @@ func (p *Procurement) UpdateRequisition(
 	}
 
 	if releaseOnClose {
-		if err := p.applyBudgetCommitment(ctx, tx, out.ID, "rejected", curCommitted, curReleased, curBudget, curTotal); err != nil {
+		if err := p.applyBudgetCommitment(ctx, tx, out.ID, "rejected", curCommitted, curReleased, curBudget, money(curTotal)); err != nil {
 			return nil, err
 		}
 	}
@@ -325,7 +325,7 @@ func (p *Procurement) UpdateRequisition(
 			if outcome == "approved" && sameActor(auditUser, out.Requester) {
 				return nil, fmt.Errorf("%w: requester cannot approve their own requisition", ErrForbidden)
 			}
-			if err := p.applyBudgetCommitment(ctx, tx, out.ID, outcome, budgetCommitted, preReleased, out.BudgetID, out.Total); err != nil {
+			if err := p.applyBudgetCommitment(ctx, tx, out.ID, outcome, budgetCommitted, preReleased, out.BudgetID, money(out.Total)); err != nil {
 				return nil, err
 			}
 			if err := p.enqueueRequisitionOutcome(ctx, tx, outcome, out.ID, deref(pmReqID), deref(pmOwner), auditUser, out.BudgetID, ""); err != nil {

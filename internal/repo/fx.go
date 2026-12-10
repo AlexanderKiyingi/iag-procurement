@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 )
 
 // ErrNoFXRate means a requisition or PO is in a currency other than the
@@ -42,20 +43,21 @@ func currencyOrBase(currency string) string {
 // LookupFXRateToBase returns the rate to multiply a transactional amount by to
 // get base currency, and whether one is known. Base or blank currency → (1, true).
 func (p *Procurement) LookupFXRateToBase(ctx context.Context, currency string) (float64, bool, error) {
-	return p.lookupFXRateToBase(ctx, nil, currency)
+	r, ok, err := p.lookupFXRateToBase(ctx, nil, currency)
+	return moneyFloat(r), ok, err
 }
 
-func (p *Procurement) lookupFXRateToBase(ctx context.Context, tx pgx.Tx, currency string) (float64, bool, error) {
+func (p *Procurement) lookupFXRateToBase(ctx context.Context, tx pgx.Tx, currency string) (decimal.Decimal, bool, error) {
 	currency = strings.ToUpper(strings.TrimSpace(currency))
 	base := BaseCurrency()
 	if currency == "" || currency == base {
-		return 1, true, nil
+		return decimal.NewFromInt(1), true, nil
 	}
 	q := `
-		SELECT rate::float8 FROM fx_rates
+		SELECT rate FROM fx_rates
 		WHERE currency = $1 AND base_currency = $2 AND as_of_date <= $3::date
 		ORDER BY as_of_date DESC LIMIT 1`
-	var rate float64
+	var rate decimal.Decimal
 	var err error
 	asOf := time.Now().UTC().Format("2006-01-02")
 	if tx != nil {
@@ -64,13 +66,13 @@ func (p *Procurement) lookupFXRateToBase(ctx context.Context, tx pgx.Tx, currenc
 		err = p.pool.QueryRow(ctx, q, currency, base, asOf).Scan(&rate)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, nil
+		return decimal.Zero, false, nil
 	}
 	if err != nil {
-		return 0, false, err
+		return decimal.Zero, false, err
 	}
-	if rate <= 0 {
-		return 0, false, nil
+	if !rate.IsPositive() {
+		return decimal.Zero, false, nil
 	}
 	return rate, true, nil
 }
@@ -83,12 +85,12 @@ func (p *Procurement) lookupFXRateToBase(ctx context.Context, tx pgx.Tx, currenc
 // (nothing was reserved at a known rate) falls back to the current rate, or 1
 // with a log line when none exists, because refusing a release would strand
 // the reservation.
-func (p *Procurement) stampedBaseAmount(ctx context.Context, tx pgx.Tx, table, id string, amount float64, stamp bool) (float64, error) {
+func (p *Procurement) stampedBaseAmount(ctx context.Context, tx pgx.Tx, table, id string, amount decimal.Decimal, stamp bool) (decimal.Decimal, error) {
 	if table != "requisitions" && table != "purchase_orders" {
-		return 0, fmt.Errorf("stampedBaseAmount: unsupported table %q", table)
+		return decimal.Zero, fmt.Errorf("stampedBaseAmount: unsupported table %q", table)
 	}
 	var currency string
-	var rate float64
+	var rate decimal.Decimal
 	var stamped bool
 	err := tx.QueryRow(ctx, `
 		SELECT COALESCE(currency, ''), COALESCE(fx_rate_to_base, 1), fx_rate_stamped_at IS NOT NULL
@@ -97,28 +99,28 @@ func (p *Procurement) stampedBaseAmount(ctx context.Context, tx pgx.Tx, table, i
 		return amount, nil
 	}
 	if err != nil {
-		return 0, err
+		return decimal.Zero, err
 	}
-	if stamped && rate > 0 {
+	if stamped && rate.IsPositive() {
 		return toBaseAmount(amount, rate), nil
 	}
 	looked, ok, err := p.lookupFXRateToBase(ctx, tx, currency)
 	if err != nil {
-		return 0, err
+		return decimal.Zero, err
 	}
 	if !ok {
 		if stamp {
-			return 0, fmt.Errorf("%w: %s→%s for %s %s; add one with POST /api/v1/fx-rates",
+			return decimal.Zero, fmt.Errorf("%w: %s→%s for %s %s; add one with POST /api/v1/fx-rates",
 				ErrNoFXRate, currencyOrBase(currency), BaseCurrency(), strings.TrimSuffix(table, "s"), id)
 		}
 		log.Printf("procurement: releasing %s %s (%s) with no stamped or current FX rate; using 1", table, id, currency)
-		looked = 1
+		looked = decimal.NewFromInt(1)
 	}
 	if stamp {
 		if _, err := tx.Exec(ctx, `
 			UPDATE `+table+` SET fx_rate_to_base = $2, fx_rate_stamped_at = NOW() WHERE id = $1`,
 			id, looked); err != nil {
-			return 0, err
+			return decimal.Zero, err
 		}
 	}
 	return toBaseAmount(amount, looked), nil
@@ -144,7 +146,7 @@ func (p *Procurement) UpsertFXRate(ctx context.Context, currency, base string, r
 		INSERT INTO fx_rates (currency, base_currency, rate, as_of_date)
 		VALUES ($1, $2, $3, $4::date)
 		ON CONFLICT (currency, base_currency, as_of_date) DO UPDATE SET rate = EXCLUDED.rate`,
-		currency, base, rate, asOf.Format("2006-01-02"),
+		currency, base, money(rate), asOf.Format("2006-01-02"),
 	)
 	return err
 }
@@ -180,9 +182,12 @@ func (p *Procurement) ListFXRates(ctx context.Context, limit int) ([]FXRate, err
 	return out, rows.Err()
 }
 
-func toBaseAmount(amount, rate float64) float64 {
-	if rate <= 0 {
-		rate = 1
+// toBaseAmount converts a transactional amount to base. The product is exact
+// (decimal multiplication does not round); envelope columns are unconstrained
+// NUMERIC, so the full product is stored.
+func toBaseAmount(amount, rate decimal.Decimal) decimal.Decimal {
+	if !rate.IsPositive() {
+		rate = decimal.NewFromInt(1)
 	}
-	return amount * rate
+	return amount.Mul(rate)
 }
