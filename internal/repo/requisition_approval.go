@@ -130,11 +130,11 @@ func (p *Procurement) lockRequisitionForApproval(ctx context.Context, tx pgx.Tx,
 		pmOwn     *string
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT id, COALESCE(doc_no, ''), title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id,
+		SELECT id, COALESCE(doc_no, ''), upstream_approval, title, dept, requester, priority, status, created_at, needed_by, total, currency, COALESCE(budget_id::text, ''),
 		       pm_requisition_id, pm_workspace_owner, budget_committed, pre_released
 		FROM requisitions WHERE id = $1 FOR UPDATE`, id,
 	).Scan(
-		&out.ID, &out.DocNo, &out.Title, &out.Dept, &out.Requester, &out.Priority, &out.Status,
+		&out.ID, &out.DocNo, &out.UpstreamApproval, &out.Title, &out.Dept, &out.Requester, &out.Priority, &out.Status,
 		&createdAt, &needed, &out.Total, &out.Currency, &out.BudgetID,
 		&pmReq, &pmOwn, &budgetCommitted, &preReleased,
 	)

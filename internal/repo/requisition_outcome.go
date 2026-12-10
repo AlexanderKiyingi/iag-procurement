@@ -293,9 +293,11 @@ func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, b
 		}
 	}
 
-	// 2) Add the firm encumbrance with a hard-ceiling guard (committed + spent
-	// may not exceed allocated; pre_committed is a soft reservation and does not
-	// gate firm commitment). Amounts are base currency.
+	// 2) Add the firm encumbrance with a hard-ceiling guard: committed + spent +
+	// every OTHER document's pre-commit may not exceed allocated. The source
+	// requisition's own pre-commit was liquidated in step 1, so only it is
+	// netted out; ignoring the rest let a PO consume headroom already promised
+	// to approved requisitions and drive remaining negative. Base currency.
 	bal, found, err := p.lockEnvelopeForReservation(ctx, tx, budgetID, "purchase order "+poID)
 	if err != nil || !found {
 		return err
@@ -304,9 +306,9 @@ func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, b
 	if err != nil {
 		return err
 	}
-	if bal.committed+basePO+bal.spent-bal.allocated > 0.005 {
-		return fmt.Errorf("%w: purchase order total %.2f (base) would exceed budget %s (committed %.2f, spent %.2f, allocated %.2f)",
-			ErrInvalidArgument, basePO, budgetID, bal.committed, bal.spent, bal.allocated)
+	if bal.committed+basePO+bal.spent+bal.preCommitted-bal.allocated > 0.005 {
+		return fmt.Errorf("%w: purchase order total %.2f (base) would exceed budget %s (committed %.2f, spent %.2f, pre-committed by other documents %.2f, allocated %.2f)",
+			ErrInvalidArgument, basePO, budgetID, bal.committed, bal.spent, bal.preCommitted, bal.allocated)
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE budgets

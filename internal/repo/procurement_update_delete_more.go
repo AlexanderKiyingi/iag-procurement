@@ -808,16 +808,22 @@ func (p *Procurement) UpdatePurchaseOrder(
 			if newTotal < spentRecognized-0.005 {
 				return nil, fmt.Errorf("%w: purchase order total %.2f cannot be below recognized spend %.2f", ErrInvalidArgument, newTotal, spentRecognized)
 			}
-			delta := newTotal - curTotal
+			// The delta is booked in base at the PO's frozen rate, and an
+			// increase is gated like a new commitment (other documents'
+			// pre-commits count against the headroom).
+			delta, err := p.stampedBaseAmount(ctx, tx, "purchase_orders", id, newTotal-curTotal, false)
+			if err != nil {
+				return nil, err
+			}
 			if delta > 0 {
-				var allocated, committed, spent float64
-				if err := tx.QueryRow(ctx, `SELECT allocated, committed, spent FROM budgets WHERE id = $1 FOR UPDATE`, poBudgetID).
-					Scan(&allocated, &committed, &spent); err != nil {
+				var allocated, pre, committed, spent float64
+				if err := tx.QueryRow(ctx, `SELECT allocated, pre_committed, committed, spent FROM budgets WHERE id = $1 FOR UPDATE`, poBudgetID).
+					Scan(&allocated, &pre, &committed, &spent); err != nil {
 					if err != pgx.ErrNoRows {
 						return nil, err
 					}
-				} else if committed+delta+spent-allocated > 0.005 {
-					return nil, fmt.Errorf("%w: purchase order increase of %.2f would exceed budget %s", ErrInvalidArgument, delta, poBudgetID)
+				} else if committed+delta+spent+pre-allocated > 0.005 {
+					return nil, fmt.Errorf("%w: purchase order increase of %.2f (base) would exceed budget %s", ErrInvalidArgument, delta, poBudgetID)
 				}
 			}
 			if _, err := tx.Exec(ctx, `
@@ -825,6 +831,9 @@ func (p *Procurement) UpdatePurchaseOrder(
 				SET committed = GREATEST(committed + $2, 0),
 				    remaining = allocated - pre_committed - GREATEST(committed + $2, 0) - spent
 				WHERE id = $1`, poBudgetID, delta); err != nil {
+				return nil, err
+			}
+			if err := p.enqueueBudgetCommitmentSnapshot(ctx, tx, poBudgetID); err != nil {
 				return nil, err
 			}
 		}

@@ -91,6 +91,13 @@ func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, reques
 	now := time.Now().UTC()
 	createdDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 
+	// Budget: resolved from the dept when omitted; a named one must be the
+	// dept's own unless the caller may charge other departments (D2).
+	budgetID, err := p.resolveRequisitionBudget(ctx, p.pool, dept, budgetID)
+	if err != nil {
+		return nil, err
+	}
+
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return nil, err

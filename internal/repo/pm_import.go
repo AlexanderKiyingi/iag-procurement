@@ -60,6 +60,9 @@ type PMImport struct {
 	Payee         string
 	Justification string
 	SourceEventID string
+	// Upstream is the approval the request already carried upstream, if any.
+	// Recorded as context; the requisition still lands Pending Approval.
+	Upstream *models.UpstreamApproval
 }
 
 // ImportPMRequisition creates a procurement requisition from a PM workspace or
@@ -91,7 +94,10 @@ func (p *Procurement) ImportPMRequisition(ctx context.Context, in PMImport) (*mo
 	if priority == "" {
 		priority = "Medium"
 	}
-	if status == "" {
+	// D3: an upstream "approved" is not procurement's approval. Imports land
+	// Pending Approval (a draft stays a draft) and the upstream approval is
+	// kept as context on upstream_approval.
+	if !strings.EqualFold(strings.TrimSpace(status), "draft") {
 		status = "Pending Approval"
 	}
 	// Governance imports may arrive with no budget: they are stored and
@@ -120,10 +126,10 @@ func (p *Procurement) ImportPMRequisition(ctx context.Context, in PMImport) (*mo
 	}
 	var id string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id, pm_requisition_id, pm_workspace_owner, payee, justification, pm_kind)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,$8,$9,NULLIF($10,'')::uuid,$11,$12,$13,$14,$15) RETURNING id`,
+		INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id, pm_requisition_id, pm_workspace_owner, payee, justification, pm_kind, upstream_approval)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,$8,$9,NULLIF($10,'')::uuid,$11,$12,$13,$14,$15,$16) RETURNING id`,
 		docNo, title, dept, requester, priority, status, createdDay, total, currency, strings.TrimSpace(budgetID), pmID, pmOwnerArg,
-		strings.TrimSpace(payee), strings.TrimSpace(justification), kind,
+		strings.TrimSpace(payee), strings.TrimSpace(justification), kind, in.Upstream,
 	).Scan(&id); err != nil {
 		return nil, err
 	}
@@ -153,6 +159,8 @@ func (p *Procurement) ImportPMRequisition(ctx context.Context, in PMImport) (*mo
 		Total:     total,
 		Currency:  currency,
 		BudgetID:  budgetID,
+		UpstreamApproval: in.Upstream,
+		PMRequisitionID:  pmID,
 	}, nil
 }
 

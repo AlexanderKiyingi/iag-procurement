@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -384,6 +385,21 @@ func (a *API) listItems(c *gin.Context) {
 //
 // The unpaged fallback stays for callers that predate paging.
 func (a *API) listBudgets(c *gin.Context) {
+	// ?dept=&open=true backs the requisition budget picker.
+	dept := strings.TrimSpace(c.Query("dept"))
+	open := strings.EqualFold(strings.TrimSpace(c.Query("open")), "true") || strings.TrimSpace(c.Query("open")) == "1"
+	if (dept != "" || open) && a.procurement != nil {
+		limit, offset, _, _ := parsePage(c)
+		if strings.TrimSpace(c.Query("limit")) == "" {
+			limit = maxPageLimit
+		}
+		rows, err := a.procurement.ListBudgetsForDept(c.Request.Context(), dept, open, limit, offset)
+		if mapProcurementErr(c, err) {
+			return
+		}
+		c.JSON(http.StatusOK, rows)
+		return
+	}
 	if limit, offset, q, ok := parsePage(c); ok && a.procurement != nil {
 		rows, err := a.procurement.ListBudgets(c.Request.Context(), limit, offset, q)
 		if mapProcurementErr(c, err) {

@@ -88,6 +88,18 @@ type Requisition struct {
 	// was fleet request FREQ-123.
 	OriginSystem string `json:"originSystem,omitempty"`
 	OriginRef    string `json:"originRef,omitempty"`
+	// UpstreamApproval records an approval the request already carried in the
+	// system it came from (project management, contract-management). It is
+	// context only: the requisition still runs procurement's own approval.
+	UpstreamApproval *UpstreamApproval `json:"upstreamApproval,omitempty"`
+}
+
+// UpstreamApproval is the approval a requisition carried when it was imported.
+type UpstreamApproval struct {
+	System     string `json:"system"`
+	Ref        string `json:"ref"`
+	ApprovedBy string `json:"approvedBy,omitempty"`
+	ApprovedAt string `json:"approvedAt,omitempty"`
 }
 
 type Rfq struct {

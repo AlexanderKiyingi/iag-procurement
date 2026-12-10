@@ -54,6 +54,43 @@ func (p *Procurement) ListBudgets(ctx context.Context, limit, offset int, q stri
 	return out, rows.Err()
 }
 
+// ListBudgetsForDept lists envelopes for a department (alias-normalised, so
+// "Production" finds PROD envelopes), optionally only open ones (period not
+// closed). It backs the requisition budget picker; remaining is the live
+// headroom. Most headroom first within the newest period.
+func (p *Procurement) ListBudgetsForDept(ctx context.Context, dept string, openOnly bool, limit, offset int) ([]models.Budget, error) {
+	cands := deptMatchCandidates(dept)
+	if len(cands) == 0 {
+		cands = []string{}
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT id, code, period, allocated, pre_committed, committed, spent, remaining, dept, period_end, period_closed_at
+		FROM budgets
+		WHERE ($1::text[] = '{}' OR lower(dept) = ANY (SELECT lower(x) FROM unnest($1::text[]) x))
+		  AND (NOT $2 OR period_closed_at IS NULL)
+		ORDER BY period DESC, remaining DESC, id
+		LIMIT $3 OFFSET $4`, cands, openOnly, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.Budget{}
+	for rows.Next() {
+		var b models.Budget
+		var periodEnd, periodClosedAt *time.Time
+		if err := rows.Scan(&b.ID, &b.Code, &b.Period, &b.Allocated, &b.PreCommitted, &b.Committed,
+			&b.Spent, &b.Remaining, &b.Dept, &periodEnd, &periodClosedAt); err != nil {
+			return nil, err
+		}
+		b.PeriodEnd = dayStr(periodEnd)
+		if periodClosedAt != nil {
+			b.PeriodClosedAt = periodClosedAt.UTC().Format(time.RFC3339)
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
 // ListRfqs returns a filtered, paged slice of RFQs (q matches id, title or
 // status).
 func (p *Procurement) ListRfqs(ctx context.Context, limit, offset int, q string) ([]models.Rfq, error) {

@@ -111,7 +111,7 @@ func (p *Procurement) ListRequisitions(ctx context.Context, limit, offset int, q
 		where = "WHERE title ILIKE " + sp + " OR dept ILIKE " + sp + " OR requester ILIKE " + sp + " OR status ILIKE " + sp + " "
 	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, COALESCE(doc_no, ''), title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id,
+		SELECT id, COALESCE(doc_no, ''), upstream_approval, title, dept, requester, priority, status, created_at, needed_by, total, currency, COALESCE(budget_id::text, ''),
 		       COALESCE(pm_requisition_id, ''), notes, origin_system, origin_ref
 		FROM requisitions `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
@@ -122,7 +122,7 @@ func (p *Procurement) ListRequisitions(ctx context.Context, limit, offset int, q
 	for rows.Next() {
 		var r models.Requisition
 		var created, needed *time.Time
-		if err := rows.Scan(&r.ID, &r.DocNo, &r.Title, &r.Dept, &r.Requester, &r.Priority, &r.Status,
+		if err := rows.Scan(&r.ID, &r.DocNo, &r.UpstreamApproval, &r.Title, &r.Dept, &r.Requester, &r.Priority, &r.Status,
 			&created, &needed, &r.Total, &r.Currency, &r.BudgetID, &r.PMRequisitionID, &r.Notes,
 			&r.OriginSystem, &r.OriginRef); err != nil {
 			return nil, err

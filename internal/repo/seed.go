@@ -114,7 +114,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 
 	{
 		rows, err := s.pool.Query(ctx, `
-		SELECT id, COALESCE(doc_no, ''), title, dept, requester, priority, status, created_at, needed_by, total, currency, COALESCE(budget_id::text, ''),
+		SELECT id, COALESCE(doc_no, ''), upstream_approval, title, dept, requester, priority, status, created_at, needed_by, total, currency, COALESCE(budget_id::text, ''),
 		       COALESCE(pm_requisition_id, ''), notes, origin_system, origin_ref
 		FROM requisitions ORDER BY id`)
 		if err != nil {
@@ -123,7 +123,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 		for rows.Next() {
 			var r models.Requisition
 			var ca, nb *time.Time
-			if err := rows.Scan(&r.ID, &r.DocNo, &r.Title, &r.Dept, &r.Requester, &r.Priority, &r.Status, &ca, &nb, &r.Total, &r.Currency, &r.BudgetID,
+			if err := rows.Scan(&r.ID, &r.DocNo, &r.UpstreamApproval, &r.Title, &r.Dept, &r.Requester, &r.Priority, &r.Status, &ca, &nb, &r.Total, &r.Currency, &r.BudgetID,
 				&r.PMRequisitionID, &r.Notes, &r.OriginSystem, &r.OriginRef); err != nil {
 				rows.Close()
 				return nil, err

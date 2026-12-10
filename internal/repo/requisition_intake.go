@@ -125,11 +125,11 @@ func (p *Procurement) GetRequisitionByOrigin(ctx context.Context, originSystem, 
 		created, needed *time.Time
 	)
 	err := p.pool.QueryRow(ctx, `
-		SELECT id, COALESCE(doc_no, ''), title, dept, requester, priority, status, created_at, needed_by, total, currency, COALESCE(budget_id::text, ''), notes,
+		SELECT id, COALESCE(doc_no, ''), upstream_approval, title, dept, requester, priority, status, created_at, needed_by, total, currency, COALESCE(budget_id::text, ''), notes,
 		       origin_system, origin_ref
 		FROM requisitions WHERE origin_system = $1 AND origin_ref = $2`,
 		originSystem, originRef,
-	).Scan(&r.ID, &r.DocNo, &r.Title, &r.Dept, &r.Requester, &r.Priority, &r.Status,
+	).Scan(&r.ID, &r.DocNo, &r.UpstreamApproval, &r.Title, &r.Dept, &r.Requester, &r.Priority, &r.Status,
 		&created, &needed, &r.Total, &r.Currency, &r.BudgetID, &r.Notes, &r.OriginSystem, &r.OriginRef)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound

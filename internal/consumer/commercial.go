@@ -12,6 +12,7 @@ import (
 	"github.com/segmentio/kafka-go"
 
 	"iag-procurement/backend/internal/events"
+	"iag-procurement/backend/internal/models"
 	"iag-procurement/backend/internal/repo"
 	"iag-procurement/backend/internal/signals"
 )
@@ -263,6 +264,7 @@ func (c *Commercial) handleGovRequisitionApproved(ctx context.Context, evt Platf
 		PMID: key, Kind: repo.PMKindGovernance, Title: title, Dept: dept,
 		Priority: "Medium", Status: "Pending Approval", Total: data.Estimate, Currency: "UGX",
 		BudgetID: budgetID, Payee: strings.TrimSpace(data.Supplier), SourceEventID: evt.ID,
+		Upstream: &models.UpstreamApproval{System: "contract-management", Ref: key, ApprovedAt: strings.TrimSpace(evt.Time)},
 	})
 	if errors.Is(err, repo.ErrPMRequisitionExists) {
 		return c.procurement.MarkEventProcessed(ctx, evt.ID)
@@ -324,6 +326,7 @@ func (c *Commercial) handlePMPurchaseRequisition(ctx context.Context, evt Platfo
 		PMID:          pmID,
 		OwnerUserID:   strings.TrimSpace(data.WorkspaceOwnerUserID),
 		Kind:          repo.PMKindPurchase,
+		Upstream:      pmUpstream(data.Status, pmID, evt.Time),
 		Title:         title,
 		Dept:          dept,
 		Requester:     strings.TrimSpace(data.Requester),
@@ -392,6 +395,7 @@ func (c *Commercial) handlePMRequisition(ctx context.Context, evt PlatformEvent)
 		PMID:          pmID,
 		OwnerUserID:   strings.TrimSpace(data.WorkspaceOwnerUserID),
 		Kind:          repo.PMKindCash,
+		Upstream:      pmUpstream(data.Status, pmID, evt.Time),
 		Title:         title,
 		Dept:          dept,
 		Requester:     strings.TrimSpace(data.RequestedBy),
@@ -430,15 +434,25 @@ func mapPMUrgency(u string) string {
 	}
 }
 
+// mapPMStatus maps a PM status onto the status the import lands in. An upstream
+// "approved" lands Pending Approval (decision D3): procurement re-approves,
+// which is what books the budget pre-commit; pmUpstream records the PM
+// approval as context.
 func mapPMStatus(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "approved":
-		return "Approved"
 	case "draft":
 		return "Draft"
 	default:
 		return "Pending Approval"
 	}
+}
+
+// pmUpstream records a PM-side approval, or nil when PM had not approved.
+func pmUpstream(status, pmID, at string) *models.UpstreamApproval {
+	if !strings.EqualFold(strings.TrimSpace(status), "approved") {
+		return nil
+	}
+	return &models.UpstreamApproval{System: "project-management", Ref: pmID, ApprovedAt: strings.TrimSpace(at)}
 }
 
 func ParseBrokers(raw string) []string {
