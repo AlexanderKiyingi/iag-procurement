@@ -124,9 +124,10 @@ type FleetFuelSettlement struct {
 // because the desks had not finished is wrong in a worse way than one that
 // shows it. When the desks had not finished, the audit entry says so.
 //
-// Spend in a currency other than the requisition's is not added to spent —
-// envelope balances have one currency — but the reservation is still released
-// and the gap is recorded in the audit entry.
+// Envelope balances are in the base currency, so the amount is converted at
+// the current rate. Spend in a currency with no rate to base is not added to
+// spent, but the reservation is still released and the gap is recorded in the
+// audit entry.
 func (p *Procurement) SettleFleetFuelRequisition(ctx context.Context, s FleetFuelSettlement) (bool, error) {
 	if s.Amount < 0 {
 		return false, fmt.Errorf("%w: amount must not be negative", ErrInvalidArgument)
@@ -159,20 +160,31 @@ func (p *Procurement) SettleFleetFuelRequisition(ctx context.Context, s FleetFue
 
 	detail := fmt.Sprintf("fuel drawn for %s: %s %.2f %s (requisition %.2f %s, was %s)",
 		s.OriginRef, s.DocumentRef, s.Amount, s.Currency, req.Total, req.Currency, req.Status)
-	sameCurrency := strings.EqualFold(strings.TrimSpace(s.Currency), strings.TrimSpace(req.Currency)) ||
-		strings.TrimSpace(s.Currency) == ""
 	budgetID := strings.TrimSpace(req.BudgetID)
+	baseAmount := s.Amount
+	rateKnown := true
+	if cur := currencyOrBase(s.Currency); !strings.EqualFold(cur, BaseCurrency()) && s.Amount > 0 {
+		rate, ok, err := p.lookupFXRateToBase(ctx, tx, cur)
+		if err != nil {
+			return false, err
+		}
+		rateKnown = ok
+		if ok {
+			baseAmount = toBaseAmount(s.Amount, rate)
+		}
+	}
 	switch {
 	case budgetID == "":
 		detail += "; no budget linked, spend not booked to an envelope"
-	case !sameCurrency:
-		detail += "; currency differs from the requisition, spend not booked to the envelope"
-	case s.Amount > 0:
+	case !rateKnown:
+		detail += fmt.Sprintf("; no %s→%s rate, spend not booked to the envelope",
+			currencyOrBase(s.Currency), BaseCurrency())
+	case baseAmount > 0:
 		tag, err := tx.Exec(ctx, `
 			UPDATE budgets
 			SET spent = spent + $2,
 			    remaining = allocated - pre_committed - committed - (spent + $2)
-			WHERE id = $1`, budgetID, s.Amount)
+			WHERE id = $1`, budgetID, baseAmount)
 		if err != nil {
 			return false, err
 		}

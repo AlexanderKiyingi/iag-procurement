@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -248,5 +249,44 @@ func TestFleetFuelRecordWithoutRequestIsIgnored(t *testing.T) {
 		"amount": "50000.00", "currency": "UGX", "documentRef": "fleet:FUEL-X",
 	})); err != nil {
 		t.Fatalf("direct fuel record: %v", err)
+	}
+}
+
+func TestFleetFuelSpendIsConvertedToBase(t *testing.T) {
+	// Envelopes are kept in the base currency. Fuel bought in another currency
+	// is converted at the current rate, and left off spent (reservation still
+	// released) when there is no rate.
+	ctx, pool, p, c := fleetFuelHarness(t)
+	cur := "Z" + strings.ToUpper(uuid.NewString()[:2]) // a currency no other test rates
+	if err := p.UpsertFXRate(ctx, cur, "", 3700, time.Now()); err != nil {
+		t.Fatalf("fx rate: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name, currency string
+		wantSpent      float64
+	}{
+		{"rated currency", cur, 370000},
+		{"unrated currency", "Q" + strings.ToUpper(uuid.NewString()[:2]), 0},
+	} {
+		dept, budgetID := fuelDeptBudget(t, ctx, p, 1_000_000)
+		ref := "FREQ-" + uuid.NewString()
+		if err := c.handle(ctx, fleetEvent(t, fuelRequestApproved, map[string]string{
+			"requestId": ref, "status": "approved", "estTotal": "400000.00", "currency": "UGX", "dept": dept,
+		})); err != nil {
+			t.Fatalf("%s: approved event: %v", tc.name, err)
+		}
+		id, _, _, _ := readFleetRequisition(t, ctx, pool, ref)
+		approveFleetRequisition(t, ctx, p, id)
+
+		if err := c.handle(ctx, fleetEvent(t, fuelRecorded, map[string]string{
+			"amount": "100.00", "currency": tc.currency, "documentRef": "fleet:FUEL-FX", "fuelRequestId": ref,
+		})); err != nil {
+			t.Fatalf("%s: recorded event: %v", tc.name, err)
+		}
+		b := readFuelBudget(t, ctx, pool, budgetID)
+		if b.pre != 0 || b.spent != tc.wantSpent {
+			t.Errorf("%s: %+v, want pre=0 spent=%.0f", tc.name, b, tc.wantSpent)
+		}
 	}
 }
