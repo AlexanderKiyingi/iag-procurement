@@ -9,7 +9,14 @@ func TestMapPMUrgency(t *testing.T) {
 }
 
 func TestMapPMStatus(t *testing.T) {
-	if mapPMStatus("approved") != "Approved" || mapPMStatus("draft") != "Draft" || mapPMStatus("submitted") != "Pending Approval" {
+	// D3: an upstream approval lands Pending Approval; procurement re-approves.
+	if mapPMStatus("approved") != "Pending Approval" || mapPMStatus("draft") != "Draft" || mapPMStatus("submitted") != "Pending Approval" {
 		t.Fatal("status mapping")
+	}
+	if u := pmUpstream("Approved", "12", "2026-12-10T00:00:00Z"); u == nil || u.System != "project-management" || u.Ref != "12" {
+		t.Fatalf("upstream = %+v", u)
+	}
+	if pmUpstream("submitted", "12", "") != nil {
+		t.Fatal("a pending PM request has no upstream approval")
 	}
 }

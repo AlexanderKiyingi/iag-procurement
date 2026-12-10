@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -127,17 +128,24 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/fx-rates", a.listFXRates)
 				data.GET("/requisitions", a.listRequisitions)
 				data.GET("/requisitions/approval-tiers", a.listApprovalTiers)
+				data.GET("/purchase-orders/approval-tiers", a.listPOApprovalTiers)
+				data.GET("/admin/approval-tiers/:kind", a.getApprovalTiers)
 				data.GET("/requisitions/by-origin", a.getRequisitionByOrigin)
 				// Desk-based approval, alongside the amount-band tiers above.
 				data.GET("/requisitions/approval-chains", a.listApprovalChains)
+				data.GET("/requisitions/approval-chains/:chain", a.getApprovalChain)
+				data.GET("/approval-chains/:chain", a.getApprovalChain)
 				data.GET("/admin/approval-chains", a.listDeskMatrix)
 				data.GET("/requisitions/:id/desk", a.getRequisitionDeskProgress)
 				// The queue: what is waiting on the caller's own desks.
 				data.GET("/approvals/desk", a.approvalDesk)
 				data.GET("/rfqs", a.listRfqs)
+				data.GET("/rfqs/:id", a.getRfq)
 				data.GET("/rfqs/:id/quotes", a.listRfqQuotes)
+				data.GET("/rfqs/:id/evaluation", a.getRfqEvaluation)
 				data.GET("/purchase-orders", a.listPOs)
 				data.GET("/purchase-orders/:id", a.getPurchaseOrder)
+				data.GET("/purchase-orders/:id/approval", a.getPurchaseOrderApproval)
 				data.GET("/orders", a.listPOs)
 				data.GET("/grns", a.listGrns)
 				data.GET("/invoices", a.listInvoices)
@@ -168,8 +176,11 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.PUT("/admin/approval-chains/:chain", middleware.RequirePermission(rbac.ManageApprovalChains), a.putDeskChain)
 			mut.DELETE("/admin/approval-chains/:chain", middleware.RequirePermission(rbac.ManageApprovalChains), a.deleteDeskChain)
 			mut.POST("/admin/approval-chains/reload", middleware.RequirePermission(rbac.ManageApprovalChains), a.reloadDeskChains)
+			mut.PUT("/admin/approval-tiers/:kind", middleware.RequirePermission(rbac.ManageApprovalChains), a.putApprovalTiers)
 			mut.POST("/purchase-orders", middleware.RequirePermission(rbac.AddPurchaseOrder), a.postPurchaseOrder)
 			mut.PATCH("/purchase-orders/:id", middleware.RequirePermission(rbac.ChangePurchaseOrder), a.patchPurchaseOrder)
+			mut.POST("/purchase-orders/:id/approve", a.requireAnyPOApprovalPerm(), a.approvePurchaseOrder)
+			mut.POST("/purchase-orders/:id/reject", a.requireAnyPOApprovalPerm(), a.rejectPurchaseOrder)
 			mut.DELETE("/purchase-orders/:id", middleware.RequirePermission(rbac.DeletePurchaseOrder), a.deletePurchaseOrder)
 			mut.POST("/vendors", middleware.RequirePermission(rbac.AddVendor), a.postVendor)
 			mut.PATCH("/vendors/:id", middleware.RequirePermission(rbac.ChangeVendor), a.patchVendor)
@@ -214,6 +225,9 @@ func (a *API) Mount(r *gin.Engine) {
 			portal.GET("/me", middleware.RequirePermission(rbac.ViewOwnPO), a.PortalMe)
 			portal.GET("/purchase-orders", middleware.RequirePermission(rbac.ViewOwnPO), a.PortalPOs)
 			portal.GET("/invoices", middleware.RequirePermission(rbac.ViewOwnInvoice), a.PortalInvoices)
+			portal.GET("/rfqs", middleware.RequirePermission(rbac.ViewOwnRfq), a.PortalRfqs)
+			portal.GET("/rfqs/:id", middleware.RequirePermission(rbac.ViewOwnRfq), a.PortalRfq)
+			portal.PUT("/rfqs/:id/quote", middleware.RequirePermission(rbac.SubmitOwnQuote), a.PortalPutQuote)
 
 			al := sec.Group("")
 			al.Use(middleware.RequirePermission(rbac.ViewAPIAudit))
@@ -384,6 +398,21 @@ func (a *API) listItems(c *gin.Context) {
 //
 // The unpaged fallback stays for callers that predate paging.
 func (a *API) listBudgets(c *gin.Context) {
+	// ?dept=&open=true backs the requisition budget picker.
+	dept := strings.TrimSpace(c.Query("dept"))
+	open := strings.EqualFold(strings.TrimSpace(c.Query("open")), "true") || strings.TrimSpace(c.Query("open")) == "1"
+	if (dept != "" || open) && a.procurement != nil {
+		limit, offset, _, _ := parsePage(c)
+		if strings.TrimSpace(c.Query("limit")) == "" {
+			limit = maxPageLimit
+		}
+		rows, err := a.procurement.ListBudgetsForDept(c.Request.Context(), dept, open, limit, offset)
+		if mapProcurementErr(c, err) {
+			return
+		}
+		c.JSON(http.StatusOK, rows)
+		return
+	}
 	if limit, offset, q, ok := parsePage(c); ok && a.procurement != nil {
 		rows, err := a.procurement.ListBudgets(c.Request.Context(), limit, offset, q)
 		if mapProcurementErr(c, err) {

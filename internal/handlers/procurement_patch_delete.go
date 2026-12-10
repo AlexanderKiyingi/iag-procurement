@@ -134,7 +134,7 @@ func (a *API) patchRequisition(c *gin.Context) {
 	}
 
 	row, err := a.procurement.UpdateRequisition(
-		c.Request.Context(),
+		requisitionCtx(c),
 		id,
 		body.Title,
 		body.Dept,

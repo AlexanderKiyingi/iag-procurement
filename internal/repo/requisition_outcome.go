@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -174,13 +174,68 @@ func (p *Procurement) applyBudgetCommitment(ctx context.Context, tx pgx.Tx, reqI
 // in the caller's transaction, so the cross-service notification commits
 // atomically with the status change (or not at all). No-op when the outbox is
 // not configured.
-func (p *Procurement) enqueueRequisitionOutcome(ctx context.Context, tx pgx.Tx, outcome, reqID, pmReqID, pmOwner, actor, budgetID string) error {
+//
+// Which event depends on where the requisition came from:
+//   - a Project Manager material request (pm_kind 'purchase') with a workspace
+//     owner → procurement.purchase_requisition.*, keyed on PM's own
+//     purchaseRequisitionId, which is what PM's consumer reads;
+//   - a PM cash request (pm_kind 'cash') with a workspace owner →
+//     procurement.requisition.* carrying PM's id as requisitionId;
+//   - a contract-management governance import (pm_kind 'governance') →
+//     procurement.governance_requisition.*, keyed on the governance ref, and
+//     never procurement.requisition.*;
+//   - anything else → procurement.requisition.* with procurement's own id only.
+//     PM's id is never put on an event PM cannot route, which used to
+//     dead-letter or update the wrong PM row.
+func (p *Procurement) enqueueRequisitionOutcome(ctx context.Context, tx pgx.Tx, outcome, reqID, pmReqID, pmOwner, actor, budgetID, reason string) error {
 	if p.outbox == nil {
 		return nil
+	}
+	pmReqID, pmOwner = strings.TrimSpace(pmReqID), strings.TrimSpace(pmOwner)
+	var kind, docNo string
+	if err := tx.QueryRow(ctx, `SELECT pm_kind, COALESCE(doc_no, '') FROM requisitions WHERE id = $1`, reqID).Scan(&kind, &docNo); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if pmReqID != "" {
+		kind = pmImportKind(kind, pmReqID, pmOwner)
+	} else {
+		kind = ""
+	}
+	if kind == PMKindGovernance {
+		// Governance imports report back to contract-management only; PM would
+		// dead-letter a procurement.requisition.* carrying no workspace.
+		eventType := events.TypeGovernanceRequisitionApproved
+		if outcome == "rejected" {
+			eventType = events.TypeGovernanceRequisitionRejected
+		} else {
+			reason = ""
+		}
+		key, payload, err := events.BuildGovernanceRequisitionOutcome(eventType, pmReqID, reqID, docNo, actor, strings.TrimSpace(reason), budgetID)
+		if err != nil {
+			return err
+		}
+		return p.outbox.EnqueueTx(ctx, tx, eventType, key, payload)
+	}
+	if pmOwner == "" {
+		kind = ""
+	}
+	if kind == PMKindPurchase {
+		eventType := events.TypePurchaseRequisitionApproved
+		if outcome == "rejected" {
+			eventType = events.TypePurchaseRequisitionRejected
+		}
+		key, payload, err := events.BuildPurchaseRequisitionOutcome(eventType, reqID, pmReqID, pmOwner, actor, budgetID)
+		if err != nil {
+			return err
+		}
+		return p.outbox.EnqueueTx(ctx, tx, eventType, key, payload)
 	}
 	eventType := events.TypeRequisitionApproved
 	if outcome == "rejected" {
 		eventType = events.TypeRequisitionRejected
+	}
+	if kind != PMKindCash {
+		pmReqID, pmOwner = "", ""
 	}
 	key, payload, err := events.BuildRequisitionOutcome(eventType, reqID, pmReqID, pmOwner, actor, budgetID)
 	if err != nil {
@@ -237,9 +292,11 @@ func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, b
 		}
 	}
 
-	// 2) Add the firm encumbrance with a hard-ceiling guard (committed + spent
-	// may not exceed allocated; pre_committed is a soft reservation and does not
-	// gate firm commitment). Amounts are base currency.
+	// 2) Add the firm encumbrance with a hard-ceiling guard: committed + spent +
+	// every OTHER document's pre-commit may not exceed allocated. The source
+	// requisition's own pre-commit was liquidated in step 1, so only it is
+	// netted out; ignoring the rest let a PO consume headroom already promised
+	// to approved requisitions and drive remaining negative. Base currency.
 	bal, found, err := p.lockEnvelopeForReservation(ctx, tx, budgetID, "purchase order "+poID)
 	if err != nil || !found {
 		return err
@@ -248,9 +305,9 @@ func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, b
 	if err != nil {
 		return err
 	}
-	if bal.committed+basePO+bal.spent-bal.allocated > 0.005 {
-		return fmt.Errorf("%w: purchase order total %.2f (base) would exceed budget %s (committed %.2f, spent %.2f, allocated %.2f)",
-			ErrInvalidArgument, basePO, budgetID, bal.committed, bal.spent, bal.allocated)
+	if bal.committed+basePO+bal.spent+bal.preCommitted-bal.allocated > 0.005 {
+		return fmt.Errorf("%w: purchase order total %.2f (base) would exceed budget %s (committed %.2f, spent %.2f, pre-committed by other documents %.2f, allocated %.2f)",
+			ErrInvalidArgument, basePO, budgetID, bal.committed, bal.spent, bal.preCommitted, bal.allocated)
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE budgets
@@ -341,7 +398,7 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 	if g == nil {
 		return nil
 	}
-	posted := strings.TrimSpace(g.Status) == "Posted"
+	posted := grnPosted(g.Status)
 
 	var alreadyRecognized bool
 	var recognizedAmount float64
@@ -519,74 +576,63 @@ func (p *Procurement) recomputePOReceiptStatus(ctx context.Context, tx pgx.Tx, p
 	return err
 }
 
-// enqueueInvoiceReceived writes procurement.invoice.received into the outbox in
-// the invoice-insert transaction, so iag-finance's AP item commits atomically
-// with the invoice (or not at all). No-op when the outbox is not configured.
-func (p *Procurement) enqueueInvoiceReceived(ctx context.Context, tx pgx.Tx, inv *models.Invoice) error {
-	if p.outbox == nil || inv == nil {
-		return nil
-	}
-	docRef := inv.ID
-	if inv.InvoiceNo != nil && strings.TrimSpace(*inv.InvoiceNo) != "" {
-		docRef = strings.TrimSpace(*inv.InvoiceNo)
-	}
-	currency := inv.Currency
-	if currency == "" {
-		currency = "UGX"
-	}
-	var due *time.Time
-	if inv.InvoiceDate != "" {
-		if t, err := time.Parse("2006-01-02", inv.InvoiceDate); err == nil {
-			due = &t
-		}
-	}
-	poRef := ""
-	if inv.PoID != nil {
-		poRef = strings.TrimSpace(*inv.PoID)
-	}
-	key, payload, err := events.BuildInvoiceReceived(docRef, inv.VendorID, fmt.Sprintf("%.2f", inv.Amount), currency, poRef, due)
-	if err != nil {
-		return err
-	}
-	return p.outbox.EnqueueTx(ctx, tx, events.TypeInvoiceReceived, key, payload)
-}
-
 // enqueueGrnPosted writes procurement.grn.posted into the outbox in the GRN
-// write transaction when the receipt reaches "Posted", carrying the PO lines so
-// iag-warehouse can draft an intake. No-op when the outbox is not configured or
-// the GRN is not yet posted.
+// write transaction when the receipt reaches "Posted". The lines and quantity
+// are this GRN's own received lines (falling back to the PO lines only for a
+// legacy receipt recorded with no lines), so warehouse drafts an intake for what
+// actually arrived and finance accrues and matches the received quantity. It
+// also carries the PO currency and the cost centre. No-op when the outbox is
+// not configured or the GRN is not yet posted.
 func (p *Procurement) enqueueGrnPosted(ctx context.Context, tx pgx.Tx, g *models.Grn) error {
-	if p.outbox == nil || g == nil || strings.TrimSpace(g.Status) != "Posted" {
+	if p.outbox == nil || g == nil || !grnPosted(g.Status) {
 		return nil
 	}
 	poID := ""
 	if g.PoID != nil {
 		poID = strings.TrimSpace(*g.PoID)
 	}
-	var lines []events.GrnPostedLine
-	if poID != "" {
-		rows, err := tx.Query(ctx, `
-			SELECT i.sku, pl.qty, i.uom, COALESCE(pl.unit_price, 0)
-			FROM po_lines pl
-			JOIN items i ON i.id = pl.item_id
-			WHERE pl.po_id = $1
-			ORDER BY pl.id`, poID)
+	scanLines := func(sql string, arg string) ([]events.GrnPostedLine, error) {
+		rows, err := tx.Query(ctx, sql, arg)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		var out []events.GrnPostedLine
 		for rows.Next() {
 			var l events.GrnPostedLine
 			if err := rows.Scan(&l.SKU, &l.Qty, &l.UOM, &l.UnitPrice); err != nil {
 				rows.Close()
-				return err
+				return nil, err
 			}
-			lines = append(lines, l)
+			out = append(out, l)
 		}
 		err = rows.Err()
 		rows.Close() // must close before the next query on this tx connection
-		if err != nil {
+		return out, err
+	}
+	lines, err := scanLines(`
+		SELECT i.sku, gl.qty, i.uom, COALESCE(gl.unit_price, 0)
+		FROM grn_lines gl
+		JOIN items i ON i.id = gl.item_id
+		WHERE gl.grn_id = $1
+		ORDER BY gl.id`, g.ID)
+	if err != nil {
+		return err
+	}
+	if len(lines) == 0 && poID != "" {
+		// Legacy receipt with no lines: it recognises the whole PO remainder, so
+		// the PO lines are the best description of what it received.
+		if lines, err = scanLines(`
+			SELECT i.sku, pl.qty, i.uom, COALESCE(pl.unit_price, 0)
+			FROM po_lines pl
+			JOIN items i ON i.id = pl.item_id
+			WHERE pl.po_id = $1
+			ORDER BY pl.id`, poID); err != nil {
 			return err
 		}
+	}
+	var quantity float64
+	for _, l := range lines {
+		quantity += l.Qty
 	}
 	// Monetary value of the received lines, split into the part that capitalises
 	// into stock and the part that is period expense. Finance books the GR/IR
@@ -608,7 +654,31 @@ func (p *Procurement) enqueueGrnPosted(ctx context.Context, tx pgx.Tx, g *models
 		valueStr = fmt.Sprintf("%.2f", receivedValue)
 		inventoryStr = fmt.Sprintf("%.2f", inventoryValue)
 	}
-	key, payload, err := events.BuildGrnPosted(g.ID, poID, g.VendorID, g.ReceivedBy, valueStr, inventoryStr, lines)
+	currency, dept := BaseCurrency(), ""
+	if poID != "" {
+		var poCurrency string
+		err := tx.QueryRow(ctx, `
+			SELECT COALESCE(po.currency, ''),
+			       COALESCE(NULLIF(btrim(r.dept), ''), NULLIF(btrim(b.dept), ''), '')
+			FROM purchase_orders po
+			LEFT JOIN requisitions r ON r.id = po.requisition_id
+			LEFT JOIN budgets b ON b.id = po.budget_id
+			WHERE po.id = $1`, poID).Scan(&poCurrency, &dept)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		currency = currencyOrBase(poCurrency)
+	}
+	qtyStr := ""
+	if quantity > 0 {
+		qtyStr = strconv.FormatFloat(quantity, 'f', -1, 64)
+	}
+	key, payload, err := events.BuildGrnPosted(events.GrnPosted{
+		GrnID: g.ID, PoID: poID, VendorID: g.VendorID, ReceivedBy: g.ReceivedBy,
+		ReceivedValue: valueStr, InventoryValue: inventoryStr,
+		Currency: currency, Dept: CanonicalDeptCode(dept), Quantity: qtyStr,
+		Lines: lines,
+	})
 	if err != nil {
 		return err
 	}
