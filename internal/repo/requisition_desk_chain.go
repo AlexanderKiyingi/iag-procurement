@@ -221,8 +221,9 @@ func (p *Procurement) ReplaceDeskChain(ctx context.Context, chainKey string, des
 	}
 
 	for _, d := range desks {
-		if d.Skippable && neverSkippable[strings.TrimSpace(d.Desk)] {
-			return nil, fmt.Errorf("%w: desk %q can never be skippable", ErrInvalidArgument, strings.TrimSpace(d.Desk))
+		if d.Skippable && amountBanded(d.MinAmount) {
+			return nil, fmt.Errorf("%w: desk %q engages from an amount threshold and can never be skippable",
+				ErrInvalidArgument, strings.TrimSpace(d.Desk))
 		}
 	}
 	candidate := make([]approvalchain.Desk, 0, len(desks))
@@ -1011,12 +1012,17 @@ func mapChainErr(err error) error {
 	}
 }
 
-// neverSkippable are the amount-banded senior desks: a caller can never skip
-// them, whatever the matrix says.
-var neverSkippable = map[string]bool{"gm": true, "ceo": true}
+// amountBanded reports whether a desk engages only from an amount threshold
+// (min_amount > 0) — the senior sign-off desks, whatever the matrix names them.
+// Those can never be skipped by a caller: skipping one would let a large
+// request bypass the escalation its amount requires. The rule is read from the
+// desk's own data rather than from desk names, so renamed or added desks in an
+// admin-edited chain are covered too.
+func amountBanded(minAmount float64) bool { return minAmount > 0 }
 
 // validateDeskSkips refuses any skip that names a desk the chain does not mark
-// skippable (requisition_approval_desks.skippable), and gm/ceo always.
+// skippable (requisition_approval_desks.skippable), and any amount-banded desk
+// always.
 func validateDeskSkips(ctx context.Context, q querier, chainKey string, skip []approvalchain.DeskKey) error {
 	if len(skip) == 0 {
 		return nil
@@ -1041,7 +1047,7 @@ func validateDeskSkips(ctx context.Context, q querier, chainKey string, skip []a
 func skippableDesks(ctx context.Context, q querier, chainKey string) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		SELECT desk FROM requisition_approval_desks
-		WHERE chain_key = $1 AND skippable ORDER BY position`, chainKey)
+		WHERE chain_key = $1 AND skippable AND min_amount <= 0 ORDER BY position`, chainKey)
 	if err != nil {
 		return nil, err
 	}
@@ -1052,9 +1058,7 @@ func skippableDesks(ctx context.Context, q querier, chainKey string) ([]string, 
 		if err := rows.Scan(&d); err != nil {
 			return nil, err
 		}
-		if !neverSkippable[d] {
-			out = append(out, d)
-		}
+		out = append(out, d)
 	}
 	return out, rows.Err()
 }
@@ -1063,7 +1067,7 @@ func skippableDesks(ctx context.Context, q querier, chainKey string) ([]string, 
 func (p *Procurement) SkippableDesks(ctx context.Context) (map[string][]string, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT chain_key, desk FROM requisition_approval_desks
-		WHERE skippable ORDER BY chain_key, position`)
+		WHERE skippable AND min_amount <= 0 ORDER BY chain_key, position`)
 	if err != nil {
 		return nil, err
 	}
@@ -1074,9 +1078,7 @@ func (p *Procurement) SkippableDesks(ctx context.Context) (map[string][]string, 
 		if err := rows.Scan(&c, &d); err != nil {
 			return nil, err
 		}
-		if !neverSkippable[d] {
-			out[c] = append(out[c], d)
-		}
+		out[c] = append(out[c], d)
 	}
 	return out, rows.Err()
 }

@@ -7,23 +7,33 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"iag-procurement/backend/internal/middleware"
-	"iag-procurement/backend/internal/rbac"
 )
 
 // requireAnyPOApprovalPerm gates the PO approve/reject routes on holding at
-// least one purchase-order approval tier; which tier the caller may sign is
-// decided in the repo against the configured bands.
-func requireAnyPOApprovalPerm() gin.HandlerFunc {
+// least one purchase-order approval tier. The permissions are read from
+// purchase_order_approval_tiers, so a tier an administrator adds there is
+// honoured without a code change; which tier the caller may sign is decided in
+// the repo against the same bands.
+func (a *API) requireAnyPOApprovalPerm() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		for _, code := range []string{rbac.ApprovePurchaseOrderTier1, rbac.ApprovePurchaseOrderTier2, rbac.ApprovePurchaseOrderTier3} {
+		if a.procurement == nil {
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
+			return
+		}
+		perms, err := a.procurement.POApprovalPerms(c.Request.Context())
+		if err != nil {
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "load purchase order approval tiers"})
+			return
+		}
+		for _, code := range perms {
 			if middleware.HasPerm(c, code) {
 				c.Next()
 				return
 			}
 		}
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-			"error":               "permission denied: " + rbac.ApprovePurchaseOrderTier1,
-			"required_permission": rbac.ApprovePurchaseOrderTier1,
+			"error":                "permission denied: needs a purchase order approval tier (" + strings.Join(perms, ", ") + ")",
+			"required_permissions": perms,
 		})
 	}
 }
