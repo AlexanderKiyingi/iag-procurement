@@ -16,9 +16,22 @@ import (
 
 // Event types procurement consumes on iag.fleet. Fleet writes ONLY to its own
 // domain topic post-cutover, so — like finance and notifications — procurement
-// subscribes to iag.fleet and translates the events it cares about. Today that
-// is just the approved fuel request, which becomes a sourcing requisition.
-const fuelRequestApproved = "fleet.fuel.request_approved"
+// subscribes to iag.fleet and translates the events it cares about: the life of
+// a fuel request, which procurement tracks as a sourcing requisition.
+//
+//	request_approved  -> import as a "Pending Approval" requisition
+//	request_cancelled -> withdraw it and release its reservation
+//	fuel.recorded     -> settle it: reservation released, actual added to spent
+const (
+	fuelRequestApproved  = "fleet.fuel.request_approved"
+	fuelRequestCancelled = "fleet.fuel.request_cancelled"
+	fuelRecorded         = "fleet.fuel.recorded"
+)
+
+// fleetFuelDefaultDept is where a fuel request with no requesting department is
+// charged. "fleet" resolves to MAINT, the cost centre finance books fleet fuel
+// to by default, so the reservation and the payable land on the same envelope.
+const fleetFuelDefaultDept = "MAINT"
 
 type FleetConfig struct {
 	Brokers []string
@@ -100,6 +113,10 @@ func (c *Fleet) handle(ctx context.Context, raw []byte) error {
 	switch env.Type {
 	case fuelRequestApproved:
 		return c.handleFuelRequestApproved(ctx, env.ID, env.Data)
+	case fuelRequestCancelled:
+		return c.handleFuelRequestCancelled(ctx, env.Data)
+	case fuelRecorded:
+		return c.handleFuelRecorded(ctx, env.Data)
 	default:
 		return nil
 	}
@@ -125,13 +142,20 @@ func (c *Fleet) handleFuelRequestApproved(ctx context.Context, eventID string, r
 
 	total, _ := strconv.ParseFloat(strings.TrimSpace(d.EstTotal), 64)
 	dept := strings.TrimSpace(d.Dept)
+	if dept == "" {
+		// A standalone fuel request carries no requesting department. It used
+		// to resolve no budget and be dropped, which left fleet with no
+		// requisition to wait for — so the request skipped every desk.
+		dept = fleetFuelDefaultDept
+	}
 	budgetID, err := c.repo.ResolveBudgetForDept(ctx, dept)
 	if errors.Is(err, repo.ErrNoBudget) {
-		// Permanent: retrying cannot create a budget. Dropped with the reason.
-		log.Printf("procurement: dropping request for dept %q: %v", dept, err)
-		return nil
-	}
-	if err != nil {
+		// Import it anyway, unbudgeted. Dropping it hid the request from every
+		// desk while fleet carried on; an unbudgeted requisition sits in the
+		// queue where someone can assign the envelope before approving it.
+		log.Printf("procurement: fleet fuel request %s has no budget for dept %q; importing unbudgeted", originRef, dept)
+		budgetID = ""
+	} else if err != nil {
 		return err
 	}
 
@@ -167,4 +191,70 @@ func fuelRequisitionTitle(d fuelRequestApprovedData) string {
 	default:
 		return "Fuel request " + strings.TrimSpace(d.RequestID)
 	}
+}
+
+type fuelRequestCancelledData struct {
+	RequestID   string `json:"requestId"`
+	CancelledBy string `json:"cancelledBy"`
+}
+
+// handleFuelRequestCancelled withdraws the requisition imported for a fuel
+// request fleet cancelled after approving it. A request procurement never
+// imported, or one already closed, is a no-op.
+func (c *Fleet) handleFuelRequestCancelled(ctx context.Context, raw json.RawMessage) error {
+	var d fuelRequestCancelledData
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return err
+	}
+	ref := strings.TrimSpace(d.RequestID)
+	if ref == "" {
+		return nil
+	}
+	done, err := c.repo.WithdrawFleetFuelRequisition(ctx, ref, d.CancelledBy)
+	if err != nil {
+		return err
+	}
+	if done {
+		log.Printf("procurement: withdrew requisition for cancelled fleet fuel request %s", ref)
+	}
+	return nil
+}
+
+type fuelRecordedData struct {
+	Amount        string `json:"amount"`
+	Currency      string `json:"currency"`
+	DocumentRef   string `json:"documentRef"`
+	FuelRequestID string `json:"fuelRequestId"`
+}
+
+// handleFuelRecorded settles the requisition of the fuel request a fuel record
+// fulfils. Fuel logged directly, without a request, carries no fuelRequestId
+// and has no requisition to settle.
+func (c *Fleet) handleFuelRecorded(ctx context.Context, raw json.RawMessage) error {
+	var d fuelRecordedData
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return err
+	}
+	ref := strings.TrimSpace(d.FuelRequestID)
+	if ref == "" {
+		return nil
+	}
+	amount, err := strconv.ParseFloat(strings.TrimSpace(d.Amount), 64)
+	if err != nil {
+		log.Printf("procurement: fleet fuel record for %s has unreadable amount %q; settling without spend", ref, d.Amount)
+		amount = 0
+	}
+	done, err := c.repo.SettleFleetFuelRequisition(ctx, repo.FleetFuelSettlement{
+		OriginRef:   ref,
+		DocumentRef: strings.TrimSpace(d.DocumentRef),
+		Amount:      amount,
+		Currency:    strings.TrimSpace(d.Currency),
+	})
+	if err != nil {
+		return err
+	}
+	if done {
+		log.Printf("procurement: settled requisition for fleet fuel request %s (%s)", ref, d.DocumentRef)
+	}
+	return nil
 }
