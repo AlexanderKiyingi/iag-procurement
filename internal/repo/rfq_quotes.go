@@ -961,7 +961,7 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 	}
 	// Stage 2: book the firm encumbrance for the awarded PO (liquidating the
 	// source requisition's pre-encumbrance when present).
-	if err := p.applyPOEncumbrance(ctx, tx, poID, budgetID, deref(st.requisitionID), total); err != nil {
+	if err := p.applyPOEncumbrance(ctx, tx, poID, budgetID, deref(st.requisitionID), money(total)); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {

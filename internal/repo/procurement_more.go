@@ -174,8 +174,9 @@ func (p *Procurement) CreateBudget(ctx context.Context, code, period string, all
 	}
 	// budgets.code already carries the human-facing reference, so there is no
 	// doc_no here; the key is the column's own gen_random_uuid().
-	committed, spent := 0.0, 0.0
-	remaining := allocated - committed - spent
+	// Written as an exact decimal: a float64 parameter would store 0.3 as
+	// 0.299999999999999988898 and skew every later overspend comparison.
+	alloc := money(allocated)
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -187,8 +188,8 @@ func (p *Procurement) CreateBudget(ctx context.Context, code, period string, all
 	var id string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO budgets (code, period, allocated, committed, spent, remaining, dept, period_end)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8::date) RETURNING id`,
-		code, period, allocated, committed, spent, remaining, dept, periodEnd,
+		VALUES ($1,$2,$3,0,0,$3,$4,$5::date) RETURNING id`,
+		code, period, alloc, dept, periodEnd,
 	).Scan(&id); err != nil {
 		return nil, err
 	}
@@ -207,7 +208,7 @@ func (p *Procurement) CreateBudget(ctx context.Context, code, period string, all
 	}
 	out := &models.Budget{
 		ID: id, Code: code, Period: period, Allocated: allocated,
-		Committed: committed, Spent: spent, Remaining: remaining, Dept: dept,
+		Remaining: allocated, Dept: dept,
 	}
 	if pe, ok := DerivePeriodEnd(period); ok {
 		out.PeriodEnd = pe.Format("2006-01-02")

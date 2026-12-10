@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 
 	"iag-procurement/backend/internal/events"
 	"iag-procurement/backend/internal/models"
@@ -50,9 +51,14 @@ var ErrNoBudgetEnvelope = fmt.Errorf("%w: no budget envelope", ErrInvalidArgumen
 // reservations must go to an open envelope.
 var ErrBudgetClosed = fmt.Errorf("%w: budget period is closed", ErrInvalidArgument)
 
-// envelopeBalances is a locked envelope's stage balances.
+// envelopeBalances is a locked envelope's stage balances, in base currency.
 type envelopeBalances struct {
-	allocated, preCommitted, committed, spent float64
+	allocated, preCommitted, committed, spent decimal.Decimal
+}
+
+// available is the hard-gate headroom: allocated - pre - committed - spent.
+func (b envelopeBalances) available() decimal.Decimal {
+	return b.allocated.Sub(b.preCommitted).Sub(b.committed).Sub(b.spent)
 }
 
 // lockEnvelopeForReservation locks an envelope for a new reservation. found is
@@ -101,8 +107,8 @@ func (p *Procurement) lockEnvelopeForReservation(ctx context.Context, tx pgx.Tx,
 // reverses exactly what was reserved. A rejection releases the pre-encumbrance
 // only when it has not already been liquidated by a PO (pre_released), since the
 // firm encumbrance then lives on the PO instead.
-func (p *Procurement) applyBudgetCommitment(ctx context.Context, tx pgx.Tx, reqID, outcome string, alreadyCommitted, preReleased bool, budgetID string, total float64) error {
-	if total <= 0 {
+func (p *Procurement) applyBudgetCommitment(ctx context.Context, tx pgx.Tx, reqID, outcome string, alreadyCommitted, preReleased bool, budgetID string, total decimal.Decimal) error {
+	if !total.IsPositive() {
 		return nil
 	}
 	budgetID = strings.TrimSpace(budgetID)
@@ -122,10 +128,10 @@ func (p *Procurement) applyBudgetCommitment(ctx context.Context, tx pgx.Tx, reqI
 		if err != nil {
 			return err
 		}
-		available := bal.allocated - bal.preCommitted - bal.committed - bal.spent
-		if baseTotal-available > 0.005 {
-			return fmt.Errorf("%w: requisition total %.2f (base) exceeds remaining budget %.2f for %s",
-				ErrInvalidArgument, baseTotal, available, budgetID)
+		available := bal.available()
+		if baseTotal.GreaterThan(available) {
+			return fmt.Errorf("%w: requisition total %s (base) exceeds remaining budget %s for %s",
+				ErrInvalidArgument, fmt2(baseTotal), fmt2(available), budgetID)
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE budgets
@@ -252,9 +258,9 @@ func (p *Procurement) enqueueRequisitionOutcome(ctx context.Context, tx pgx.Tx, 
 // requisition, then budget, matching the global order used elsewhere. Refuses
 // with no open envelope (unless PROCUREMENT_REQUIRE_BUDGET=false) and freezes
 // the PO's rate to base on first commitment.
-func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, budgetID, reqID string, poTotal float64) error {
+func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, budgetID, reqID string, poTotal decimal.Decimal) error {
 	budgetID = strings.TrimSpace(budgetID)
-	if poTotal <= 0 {
+	if !poTotal.IsPositive() {
 		return nil
 	}
 
@@ -262,7 +268,7 @@ func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, b
 	// the requisition stops two sibling POs both seeing pre_released=false.
 	if rid := strings.TrimSpace(reqID); rid != "" {
 		var reqBudget string
-		var reqTotal float64
+		var reqTotal decimal.Decimal
 		var reqPre, reqReleased bool
 		err := tx.QueryRow(ctx, `
 			SELECT COALESCE(budget_id::text, ''), total, budget_committed, pre_released
@@ -271,7 +277,7 @@ func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, b
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if err == nil && reqPre && !reqReleased && strings.TrimSpace(reqBudget) != "" && reqTotal > 0 {
+		if err == nil && reqPre && !reqReleased && strings.TrimSpace(reqBudget) != "" && reqTotal.IsPositive() {
 			baseReq, err := p.stampedBaseAmount(ctx, tx, "requisitions", rid, reqTotal, false)
 			if err != nil {
 				return err
@@ -305,9 +311,9 @@ func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, b
 	if err != nil {
 		return err
 	}
-	if bal.committed+basePO+bal.spent+bal.preCommitted-bal.allocated > 0.005 {
-		return fmt.Errorf("%w: purchase order total %.2f (base) would exceed budget %s (committed %.2f, spent %.2f, pre-committed by other documents %.2f, allocated %.2f)",
-			ErrInvalidArgument, basePO, budgetID, bal.committed, bal.spent, bal.preCommitted, bal.allocated)
+	if basePO.GreaterThan(bal.available()) {
+		return fmt.Errorf("%w: purchase order total %s (base) would exceed budget %s (committed %s, spent %s, pre-committed by other documents %s, allocated %s)",
+			ErrInvalidArgument, fmt2(basePO), budgetID, fmt2(bal.committed), fmt2(bal.spent), fmt2(bal.preCommitted), fmt2(bal.allocated))
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE budgets
@@ -326,7 +332,7 @@ func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, b
 // encumbrance back to the budget — used on PO reject/cancel/delete. The already
 // recognized spend (spent_recognized) stays booked. Idempotent: callers gate on
 // budget_committed and flip it false. Returns nil when there is nothing to release.
-func (p *Procurement) releasePOEncumbrance(ctx context.Context, tx pgx.Tx, poID, budgetID string, poTotal, spentRecognized float64) error {
+func (p *Procurement) releasePOEncumbrance(ctx context.Context, tx pgx.Tx, poID, budgetID string, poTotal, spentRecognized decimal.Decimal) error {
 	budgetID = strings.TrimSpace(budgetID)
 	baseTotal, err := p.stampedBaseAmount(ctx, tx, "purchase_orders", poID, poTotal, false)
 	if err != nil {
@@ -336,8 +342,8 @@ func (p *Procurement) releasePOEncumbrance(ctx context.Context, tx pgx.Tx, poID,
 	if err != nil {
 		return err
 	}
-	open := baseTotal - baseSpent
-	if budgetID == "" || open <= 0 {
+	open := baseTotal.Sub(baseSpent)
+	if budgetID == "" || !open.IsPositive() {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `
@@ -401,7 +407,7 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 	posted := grnPosted(g.Status)
 
 	var alreadyRecognized bool
-	var recognizedAmount float64
+	var recognizedAmount decimal.Decimal
 	if err := tx.QueryRow(ctx, `
 		SELECT budget_recognized, recognized_amount FROM grns WHERE id = $1 FOR UPDATE`, g.ID,
 	).Scan(&alreadyRecognized, &recognizedAmount); err != nil {
@@ -422,7 +428,7 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 			return nil // no PO to recognize against; re-evaluated if a PO is added later
 		}
 		var budgetID string
-		var total, spentRecognized float64
+		var total, spentRecognized decimal.Decimal
 		err := tx.QueryRow(ctx, `
 			SELECT COALESCE(budget_id::text, ''), total, spent_recognized
 			FROM purchase_orders WHERE id = $1 FOR UPDATE`, poID,
@@ -433,26 +439,23 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 		if err != nil {
 			return err
 		}
-		open := total - spentRecognized
-		if open <= 0 {
+		open := total.Sub(spentRecognized)
+		if !open.IsPositive() {
 			// Fully recognized already; mark this GRN so it isn't re-evaluated.
 			_, err := tx.Exec(ctx, `UPDATE grns SET budget_recognized = TRUE, recognized_amount = 0 WHERE id = $1`, g.ID)
 			return err
 		}
-		var receivedValue float64
+		var receivedValue decimal.Decimal
 		if err := tx.QueryRow(ctx, `
-			SELECT COALESCE(SUM(qty * unit_price), 0) FROM grn_lines WHERE grn_id = $1`, g.ID,
+			SELECT COALESCE(SUM(qty * unit_price), 0)::numeric FROM grn_lines WHERE grn_id = $1`, g.ID,
 		).Scan(&receivedValue); err != nil {
 			return err
 		}
-		if receivedValue <= 0 {
+		if !receivedValue.IsPositive() {
 			receivedValue = open // no lines: recognize the full remaining (legacy behavior)
 		}
-		amt := receivedValue
-		if amt > open {
-			amt = open
-		}
-		if strings.TrimSpace(budgetID) != "" && amt > 0 {
+		amt := decimal.Min(receivedValue, open)
+		if strings.TrimSpace(budgetID) != "" && amt.IsPositive() {
 			baseAmt, err := p.stampedBaseAmount(ctx, tx, "purchase_orders", poID, amt, false)
 			if err != nil {
 				return err
@@ -483,7 +486,7 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 
 	case !posted && alreadyRecognized:
 		amt := recognizedAmount
-		if poID != "" && amt > 0 {
+		if poID != "" && amt.IsPositive() {
 			var budgetID string
 			err := tx.QueryRow(ctx, `SELECT COALESCE(budget_id::text, '') FROM purchase_orders WHERE id = $1 FOR UPDATE`, poID).Scan(&budgetID)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 
 	"iag-procurement/backend/internal/events"
 	"iag-procurement/backend/internal/models"
@@ -14,13 +15,13 @@ import (
 
 // FinancePlanLine is one approved finance plan line from finance.budget.upserted.
 type FinancePlanLine struct {
-	Code     string  // stable FIN:{entity}:{period}:{account}:{cc} key
-	Period   string  // YYYY-MM
-	Amount   float64 // approved plan amount, base currency
-	Dept     string  // canonical cost-centre code
-	Account  string  // finance account code
-	EntityID string  // finance entity uuid
-	Version  int64   // finance budgets.version; 0 = sender predates versioning
+	Code     string          // stable FIN:{entity}:{period}:{account}:{cc} key
+	Period   string          // YYYY-MM
+	Amount   decimal.Decimal // approved plan amount, base currency (exact)
+	Dept     string          // canonical cost-centre code
+	Account  string          // finance account code
+	EntityID string          // finance entity uuid
+	Version  int64           // finance budgets.version; 0 = sender predates versioning
 }
 
 // ErrStaleFinanceBudget means the event's version is not newer than the one
@@ -49,7 +50,7 @@ func (p *Procurement) UpsertBudgetFromFinance(ctx context.Context, line FinanceP
 
 	var (
 		id                               string
-		pre, committed, spent, carriedIn float64
+		pre, committed, spent, carriedIn decimal.Decimal
 		storedVersion                    int64
 	)
 	err = tx.QueryRow(ctx, `
@@ -100,8 +101,8 @@ func (p *Procurement) UpsertBudgetFromFinance(ctx context.Context, line FinanceP
 		INSERT INTO audit_entries (username, action, target, detail)
 		VALUES ($1,$2,$3,$4)`,
 		"system:iag.finance", action, id,
-		fmt.Sprintf("finance mirror plan=%.2f carried_in=%.2f dept=%s account=%s period=%s v%d",
-			line.Amount, carriedIn, dept, line.Account, period, line.Version),
+		fmt.Sprintf("finance mirror plan=%s carried_in=%s dept=%s account=%s period=%s v%d",
+			fmt2(line.Amount), fmt2(carriedIn), dept, line.Account, period, line.Version),
 	); err != nil {
 		return nil, err
 	}
@@ -114,11 +115,11 @@ func (p *Procurement) UpsertBudgetFromFinance(ctx context.Context, line FinanceP
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	allocated := line.Amount + carriedIn
+	allocated := line.Amount.Add(carriedIn)
 	return &models.Budget{
-		ID: id, Code: code, Period: period, Allocated: allocated,
-		PreCommitted: pre, Committed: committed, Spent: spent,
-		Remaining: allocated - pre - committed - spent, Dept: dept,
+		ID: id, Code: code, Period: period, Allocated: moneyFloat(allocated),
+		PreCommitted: moneyFloat(pre), Committed: moneyFloat(committed), Spent: moneyFloat(spent),
+		Remaining: moneyFloat(allocated.Sub(pre).Sub(committed).Sub(spent)), Dept: dept,
 	}, nil
 }
 
@@ -140,18 +141,18 @@ func (p *Procurement) flagOvercommitment(ctx context.Context, tx pgx.Tx, budgetI
 	if err != nil {
 		return err
 	}
-	reserved := s.PreCommitted + s.Committed + s.Spent
-	shortfall := reserved - s.Allocated
-	if shortfall <= 0.005 {
+	reserved := s.PreCommitted.Add(s.Committed).Add(s.Spent)
+	shortfall := reserved.Sub(s.Allocated)
+	if !shortfall.IsPositive() {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO notifications (event_type, title, body, severity)
-		VALUES ($1, $2, $3, 'critical')`,
-		events.TypeBudgetOvercommitted,
+	// In-app row plus a pending email to the department's budget-alert list,
+	// sent after commit by the same dispatcher as the threshold alerts.
+	if err := p.insertBudgetAlert(ctx, tx, events.TypeBudgetOvercommitted, budgetID, s.Dept,
 		fmt.Sprintf("Budget over-committed: %s", s.Code),
-		fmt.Sprintf("Envelope %s (%s, dept %s) is now allocated %.2f but %.2f is already reserved (pre-committed %.2f, committed %.2f, spent %.2f): short by %.2f.",
-			s.Code, s.Period, s.Dept, s.Allocated, reserved, s.PreCommitted, s.Committed, s.Spent, shortfall),
+		fmt.Sprintf("Envelope %s (%s, dept %s) is now allocated %s but %s is already reserved (pre-committed %s, committed %s, spent %s): short by %s.",
+			s.Code, s.Period, s.Dept, fmt2(s.Allocated), fmt2(reserved), fmt2(s.PreCommitted), fmt2(s.Committed), fmt2(s.Spent), fmt2(shortfall)),
+		"critical",
 	); err != nil {
 		return err
 	}

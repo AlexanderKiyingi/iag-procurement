@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 
 	"iag-procurement/backend/internal/models"
 )
@@ -160,6 +161,11 @@ func (p *Procurement) UpdateBudget(ctx context.Context, id string, code, period 
 
 	// Update budget; if allocated changes, recompute remaining from the existing
 	// three-stage balances. remaining = allocated - pre_committed - committed - spent
+	var allocArg *decimal.Decimal // exact decimal, not a float64 parameter
+	if allocated != nil {
+		d := money(*allocated)
+		allocArg = &d
+	}
 	ct, err := tx.Exec(ctx, `
 		UPDATE budgets b SET
 			code = COALESCE($2, code),
@@ -168,7 +174,7 @@ func (p *Procurement) UpdateBudget(ctx context.Context, id string, code, period 
 			dept = COALESCE($5, dept),
 			remaining = (COALESCE($4, allocated) - pre_committed - committed - spent)
 		WHERE id = $1`,
-		id, code, period, allocated, dept,
+		id, code, period, allocArg, dept,
 	)
 	if err != nil {
 		return nil, err
@@ -998,7 +1004,7 @@ func (p *Procurement) UpdatePurchaseOrder(
 		if budgetID != nil {
 			budgetForPO = strings.TrimSpace(*budgetID)
 		}
-		if err := p.applyPOEncumbrance(ctx, tx, id, budgetForPO, "", newTotal); err != nil {
+		if err := p.applyPOEncumbrance(ctx, tx, id, budgetForPO, "", money(newTotal)); err != nil {
 			return nil, err
 		}
 		budgetCommitted = false // the sync below must not move it again
@@ -1021,32 +1027,33 @@ func (p *Procurement) UpdatePurchaseOrder(
 		switch {
 		case ls == "rejected" || ls == "cancelled":
 			// Release the open (un-received) encumbrance; recognized spend stays.
-			if err := p.releasePOEncumbrance(ctx, tx, id, poBudgetID, curTotal, spentRecognized); err != nil {
+			if err := p.releasePOEncumbrance(ctx, tx, id, poBudgetID, money(curTotal), money(spentRecognized)); err != nil {
 				return nil, err
 			}
 			if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET budget_committed = FALSE WHERE id = $1`, id); err != nil {
 				return nil, err
 			}
-		case totalPtr != nil && newTotal != curTotal:
-			if newTotal < spentRecognized-0.005 {
-				return nil, fmt.Errorf("%w: purchase order total %.2f cannot be below recognized spend %.2f", ErrInvalidArgument, newTotal, spentRecognized)
+		case totalPtr != nil && !money(newTotal).Equal(money(curTotal)):
+			decNew, decCur, decSpent := money(newTotal), money(curTotal), money(spentRecognized)
+			if decNew.LessThan(decSpent) {
+				return nil, fmt.Errorf("%w: purchase order total %s cannot be below recognized spend %s", ErrInvalidArgument, fmt2(decNew), fmt2(decSpent))
 			}
 			// The delta is booked in base at the PO's frozen rate, and an
 			// increase is gated like a new commitment (other documents'
 			// pre-commits count against the headroom).
-			delta, err := p.stampedBaseAmount(ctx, tx, "purchase_orders", id, newTotal-curTotal, false)
+			delta, err := p.stampedBaseAmount(ctx, tx, "purchase_orders", id, decNew.Sub(decCur), false)
 			if err != nil {
 				return nil, err
 			}
-			if delta > 0 {
-				var allocated, pre, committed, spent float64
+			if delta.IsPositive() {
+				var bal envelopeBalances
 				if err := tx.QueryRow(ctx, `SELECT allocated, pre_committed, committed, spent FROM budgets WHERE id = $1 FOR UPDATE`, poBudgetID).
-					Scan(&allocated, &pre, &committed, &spent); err != nil {
+					Scan(&bal.allocated, &bal.preCommitted, &bal.committed, &bal.spent); err != nil {
 					if err != pgx.ErrNoRows {
 						return nil, err
 					}
-				} else if committed+delta+spent+pre-allocated > 0.005 {
-					return nil, fmt.Errorf("%w: purchase order increase of %.2f (base) would exceed budget %s", ErrInvalidArgument, delta, poBudgetID)
+				} else if delta.GreaterThan(bal.available()) {
+					return nil, fmt.Errorf("%w: purchase order increase of %s (base) would exceed budget %s", ErrInvalidArgument, fmt2(delta), poBudgetID)
 				}
 			}
 			if _, err := tx.Exec(ctx, `
@@ -1119,7 +1126,7 @@ func (p *Procurement) DeletePurchaseOrder(ctx context.Context, id string, auditU
 	defer tx.Rollback(ctx)
 
 	var vendorID, poBudgetID string
-	var poTotal, spentRecognized float64
+	var poTotal, spentRecognized decimal.Decimal
 	var budgetCommitted bool
 	if err := tx.QueryRow(ctx, `
 		SELECT vendor_id, COALESCE(budget_id::text, ''), total, spent_recognized, budget_committed
