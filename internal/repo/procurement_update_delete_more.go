@@ -228,6 +228,9 @@ func (p *Procurement) DeleteBudget(ctx context.Context, id string, auditUser str
 
 // UpdateRfq supports replacing invited list. dueDate: if present and nil => clear. winnerVendorID: if non-nil and points to "" => clear.
 // requisitionID: if non-nil and points to "" => clear.
+// UpdateRfq patches an RFQ. A requisition change must name an approved one
+// (it cannot be cleared); a changed invite list is checked like on create.
+// Lines and sealing are fixed once any quote has been recorded (409).
 func (p *Procurement) UpdateRfq(
 	ctx context.Context,
 	id string,
@@ -236,6 +239,8 @@ func (p *Procurement) UpdateRfq(
 	winnerVendorID *string,
 	invitedVendorIDs *[]string,
 	requisitionID *string,
+	lines *[]RfqLineInput,
+	sealed *bool,
 	auditUser string,
 ) (*models.Rfq, error) {
 	id = strings.TrimSpace(id)
@@ -276,8 +281,7 @@ func (p *Procurement) UpdateRfq(
 	}
 	var reqArg interface{}
 	if requisitionID != nil {
-		s := strings.TrimSpace(*requisitionID)
-		reqArg = s // empty clears (NULLIF below)
+		reqArg = strings.TrimSpace(*requisitionID)
 	}
 
 	tx, err := p.pool.Begin(ctx)
@@ -286,6 +290,30 @@ func (p *Procurement) UpdateRfq(
 	}
 	defer tx.Rollback(ctx)
 
+	st, err := loadRfqState(ctx, tx, id, true)
+	if err != nil {
+		return nil, err
+	}
+	if requisitionID != nil && strings.TrimSpace(*requisitionID) != deref(st.requisitionID) {
+		if err := assertRfqRequisition(ctx, tx, *requisitionID); err != nil {
+			return nil, err
+		}
+	}
+	if invitedVendorIDs != nil {
+		if err := assertInvitable(ctx, tx, *invitedVendorIDs); err != nil {
+			return nil, err
+		}
+	}
+	if lines != nil || (sealed != nil && *sealed != st.sealed) {
+		has, err := rfqHasQuotes(ctx, tx, st.id)
+		if err != nil {
+			return nil, err
+		}
+		if has {
+			return nil, fmt.Errorf("%w: RFQ already has quotes; its lines and sealing can no longer change", ErrConflict)
+		}
+	}
+
 	ct, err := tx.Exec(ctx, `
 		UPDATE rfqs SET
 			title = COALESCE($2, title),
@@ -293,15 +321,25 @@ func (p *Procurement) UpdateRfq(
 			due_date = CASE WHEN $8::bool THEN $4::date ELSE due_date END,
 			winner_vendor_id = CASE WHEN $5::text IS NULL THEN winner_vendor_id ELSE NULLIF($5::text, '')::uuid END,
 			invited_vendor_ids = CASE WHEN $6::uuid[] IS NULL THEN invited_vendor_ids ELSE $6::uuid[] END,
-			requisition_id = CASE WHEN $7::text IS NULL THEN requisition_id ELSE NULLIF($7::text, '')::uuid END
-		WHERE id = $1`,
-		id, title, status, dueArg, winnerArg, invitedArg, reqArg, setDueArg,
+			requisition_id = CASE WHEN $7::text IS NULL THEN requisition_id ELSE NULLIF($7::text, '')::uuid END,
+			sealed = COALESCE($9, sealed)
+		WHERE id::text = $1`,
+		st.id, title, status, dueArg, winnerArg, invitedArg, reqArg, setDueArg, sealed,
 	)
 	if err != nil {
 		return nil, err
 	}
 	if ct.RowsAffected() == 0 {
 		return nil, ErrNotFound
+	}
+	if lines != nil {
+		reqID := deref(st.requisitionID)
+		if requisitionID != nil {
+			reqID = strings.TrimSpace(*requisitionID)
+		}
+		if err := replaceRfqLines(ctx, tx, st.id, *lines, reqID); err != nil {
+			return nil, err
+		}
 	}
 	if auditUser == "" {
 		auditUser = "unknown"
@@ -311,30 +349,14 @@ func (p *Procurement) UpdateRfq(
 	); err != nil {
 		return nil, err
 	}
-
-	var out models.Rfq
-	var due, created *time.Time
-	var winner *string
-	if err := tx.QueryRow(ctx, `
-		SELECT id, COALESCE(doc_no, ''), title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, COALESCE(requisition_id::text, '')
-		FROM rfqs WHERE id = $1`, id,
-	).Scan(&out.ID, &out.DocNo, &out.Title, &out.Status, &due, &created, &winner, &out.InvitedVendors, &out.RequisitionID); err != nil {
+	out, err := readRfq(ctx, tx, st.id)
+	if err != nil {
 		return nil, err
 	}
-	out.DueDate = ""
-	out.CreatedAt = ""
-	if due != nil {
-		out.DueDate = due.UTC().Format("2006-01-02")
-	}
-	if created != nil {
-		out.CreatedAt = created.UTC().Format("2006-01-02")
-	}
-	out.WinnerVendor = winner
-
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return &out, nil
+	return out, nil
 }
 
 func (p *Procurement) DeleteRfq(ctx context.Context, id string, auditUser string) error {

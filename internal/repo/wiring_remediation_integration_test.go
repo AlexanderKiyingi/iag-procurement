@@ -320,21 +320,18 @@ func TestFormFieldsRoundTripOnRequisitionContractAndLinks(t *testing.T) {
 		t.Fatalf("requisitionId after clear = %q", po2.RequisitionID)
 	}
 
-	rfq, err := p.CreateRfq(ctx, "Linked RFQ", nil, nil, req.ID, actor)
+	rfq, err := p.CreateRfq(ctx, RfqInput{Title: "Linked RFQ", RequisitionID: req.ID}, actor)
 	if err != nil {
 		t.Fatalf("rfq: %v", err)
 	}
 	if rfq.RequisitionID != req.ID {
 		t.Fatalf("rfq create echo requisitionId = %q", rfq.RequisitionID)
 	}
-	rfq2, err := p.UpdateRfq(ctx, rfq.ID, nil, nil, nil, nil, nil, &empty, actor)
-	if err != nil {
-		t.Fatalf("clear rfq link: %v", err)
+	// An RFQ is raised from a requisition (plan 4.5): the link cannot be cleared.
+	if _, err := p.UpdateRfq(ctx, rfq.ID, nil, nil, nil, nil, nil, &empty, nil, nil, actor); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("clear rfq link: want ErrInvalidArgument, got %v", err)
 	}
-	if rfq2.RequisitionID != "" {
-		t.Fatalf("rfq requisitionId after clear = %q", rfq2.RequisitionID)
-	}
-	rfq3, err := p.UpdateRfq(ctx, rfq.ID, nil, nil, nil, nil, nil, &req.ID, actor)
+	rfq3, err := p.UpdateRfq(ctx, rfq.ID, nil, nil, nil, nil, nil, &req.ID, nil, nil, actor)
 	if err != nil {
 		t.Fatalf("relink rfq: %v", err)
 	}
@@ -439,11 +436,14 @@ func TestPresentAndEmptyClearsEveryDate(t *testing.T) {
 	}
 
 	// rfqs.due_date
-	rfq, err := p.CreateRfq(ctx, "Clear dates", &day, []string{vendorID}, "", actor)
+	if _, err := p.pool.Exec(ctx, `UPDATE requisitions SET status = 'Approved' WHERE id = $1`, req.ID); err != nil {
+		t.Fatal(err)
+	}
+	rfq, err := p.CreateRfq(ctx, RfqInput{Title: "Clear dates", DueDate: &day, Invited: []string{vendorID}, RequisitionID: req.ID}, actor)
 	if err != nil {
 		t.Fatalf("rfq: %v", err)
 	}
-	if r, err := p.UpdateRfq(ctx, rfq.ID, nil, nil, clear, nil, nil, nil, actor); err != nil || r.DueDate != "" {
+	if r, err := p.UpdateRfq(ctx, rfq.ID, nil, nil, clear, nil, nil, nil, nil, nil, actor); err != nil || r.DueDate != "" {
 		t.Fatalf("clear rfq dueDate: err=%v dueDate=%q", err, r.DueDate)
 	}
 

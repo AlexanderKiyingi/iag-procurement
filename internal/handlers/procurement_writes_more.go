@@ -111,11 +111,28 @@ func (a *API) postBudget(c *gin.Context) {
 	c.JSON(http.StatusCreated, row)
 }
 
+type rfqLineBody struct {
+	ItemID      string  `json:"itemId"`
+	Description string  `json:"description"`
+	Qty         float64 `json:"qty"`
+	UOM         string  `json:"uom"`
+}
+
+func rfqLineInputs(in []rfqLineBody) []repo.RfqLineInput {
+	out := make([]repo.RfqLineInput, 0, len(in))
+	for _, l := range in {
+		out = append(out, repo.RfqLineInput{ItemID: l.ItemID, Description: l.Description, Qty: l.Qty, UOM: l.UOM})
+	}
+	return out
+}
+
 type postRfqBody struct {
-	Title            string   `json:"title" binding:"required"`
-	DueDate          string   `json:"dueDate"`
-	InvitedVendorIDs []string `json:"invitedVendorIds"`
-	RequisitionID    string   `json:"requisitionId"` // optional: source requisition for traceability
+	Title            string        `json:"title" binding:"required"`
+	DueDate          string        `json:"dueDate"`
+	InvitedVendorIDs []string      `json:"invitedVendorIds"`
+	RequisitionID    string        `json:"requisitionId"` // required: an approved requisition
+	Lines            []rfqLineBody `json:"lines"`
+	Sealed           *bool         `json:"sealed"` // default true
 }
 
 func (a *API) postRfq(c *gin.Context) {
@@ -133,8 +150,10 @@ func (a *API) postRfq(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "dueDate must be YYYY-MM-DD"})
 		return
 	}
-	row, err := a.procurement.CreateRfq(c.Request.Context(),
-		strings.TrimSpace(body.Title), due, body.InvitedVendorIDs, strings.TrimSpace(body.RequisitionID), authActorEmail(c))
+	row, err := a.procurement.CreateRfq(c.Request.Context(), repo.RfqInput{
+		Title: body.Title, DueDate: due, Invited: body.InvitedVendorIDs, RequisitionID: body.RequisitionID,
+		Lines: rfqLineInputs(body.Lines), Sealed: body.Sealed,
+	}, authActorEmail(c))
 	if mapProcurementErr(c, err) {
 		return
 	}

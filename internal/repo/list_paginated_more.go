@@ -99,27 +99,28 @@ func (p *Procurement) ListRfqs(ctx context.Context, limit, offset int, q string)
 	if sp != "" {
 		where = "WHERE id::text ILIKE " + sp + " OR title ILIKE " + sp + " OR status ILIKE " + sp + " "
 	}
-	rows, err := p.pool.Query(ctx, `
-		SELECT id, COALESCE(doc_no, ''), title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, COALESCE(requisition_id::text, '')
-		FROM rfqs `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
+	rows, err := p.pool.Query(ctx, `SELECT `+rfqSelectCols+` FROM rfqs `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []models.Rfq{}
 	for rows.Next() {
-		var r models.Rfq
-		var due, created *time.Time
-		var winner *string
-		if err := rows.Scan(&r.ID, &r.DocNo, &r.Title, &r.Status, &due, &created, &winner, &r.InvitedVendors, &r.RequisitionID); err != nil {
+		r, err := scanRfq(rows)
+		if err != nil {
+			rows.Close()
 			return nil, err
 		}
-		r.DueDate = dayStr(due)
-		r.CreatedAt = dayStr(created)
-		r.WinnerVendor = winner
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if err := attachRfqLines(ctx, p.pool, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ListGrns returns a filtered, paged slice of goods receipts with their lines

@@ -218,24 +218,38 @@ func TestPOAndAwardNeedApprovedRequisitionAndActiveSupplier(t *testing.T) {
 		[]models.PoLine{{ItemID: itemID, Qty: 1, Price: 10}}, "buyer@x"); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("PO on pending requisition: %v", err)
 	}
-	rfq, err := p.CreateRfq(ctx, "RFQ", nil, []string{vendorID}, req.ID, "buyer@x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	q, err := p.CreateRfqQuote(ctx, rfq.ID, vendorID, 10, "UGX", "", "buyer@x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.AwardRfq(ctx, rfq.ID, q.ID, "", "", nil, "buyer@x"); !errors.Is(err, ErrInvalidArgument) {
-		t.Fatalf("award on pending requisition: %v", err)
+	// An RFQ itself needs the approved requisition now (plan 4.5).
+	if _, err := p.CreateRfq(ctx, RfqInput{Title: "RFQ", Invited: []string{vendorID}, RequisitionID: req.ID}, "buyer@x"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("RFQ on pending requisition: %v", err)
 	}
 	if _, _, err := p.ApproveRequisitionTier(ctx, req.ID, "boss@x", func(string) bool { return true }, ""); err != nil {
+		t.Fatal(err)
+	}
+	unsealed := false
+	rfq, err := p.CreateRfq(ctx, RfqInput{Title: "RFQ", Invited: []string{vendorID}, RequisitionID: req.ID, Sealed: &unsealed,
+		Lines: []RfqLineInput{{ItemID: itemID, Qty: 1}}}, "buyer@x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := p.CreateRfqQuote(ctx, rfq.ID, QuoteInput{VendorID: vendorID, Currency: "UGX",
+		Lines: []QuoteLineInput{{RfqLineID: rfq.Lines[0].ID, UnitPrice: 10, Qty: 1}}}, "buyer@x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The requisition went back to pending: award is refused like a PO.
+	if _, err := p.pool.Exec(ctx, `UPDATE requisitions SET status = 'Pending Approval' WHERE id = $1`, req.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.AwardRfq(ctx, rfq.ID, q.ID, "", "best price", "", nil, "buyer@x"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("award on pending requisition: %v", err)
+	}
+	if _, err := p.pool.Exec(ctx, `UPDATE requisitions SET status = 'Approved' WHERE id = $1`, req.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.pool.Exec(ctx, `UPDATE vendors SET quality_status = 'suspended' WHERE id = $1`, vendorID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.AwardRfq(ctx, rfq.ID, q.ID, "", "", nil, "buyer@x"); !errors.Is(err, ErrSupplierSuspended) {
+	if _, err := p.AwardRfq(ctx, rfq.ID, q.ID, "", "best price", "", nil, "buyer@x"); !errors.Is(err, ErrSupplierSuspended) {
 		t.Fatalf("award to suspended supplier: %v", err)
 	}
 }

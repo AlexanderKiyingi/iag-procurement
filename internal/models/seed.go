@@ -113,24 +113,59 @@ type Rfq struct {
 	CreatedAt      string   `json:"createdAt"`
 	WinnerVendor   *string  `json:"winnerVendor"`
 	InvitedVendors []string `json:"invitedVendors"`
+	// InvitedVendorIDs is InvitedVendors under the name the tender UI uses.
+	InvitedVendorIDs []string `json:"invitedVendorIds"`
 	// RequisitionID is the source requisition this RFQ was raised for. Stored
 	// since migration 013 but never returned until now.
 	RequisitionID string `json:"requisitionId,omitempty"`
+	// Migration 042 (full tender). Lines are what is being sourced. Sealed RFQs
+	// hide quote prices from buyers until SealedUntil (end of the due date).
+	Lines              []RfqLine `json:"lines"`
+	Sealed             bool      `json:"sealed"`
+	SealedUntil        *string   `json:"sealedUntil"`
+	AwardJustification string    `json:"awardJustification,omitempty"`
+	AwardedQuoteID     *string   `json:"awardedQuoteId,omitempty"`
 }
 
-// RfqQuote is a buyer-recorded vendor quote against an RFQ.
+// RfqLine is one line of an RFQ.
+type RfqLine struct {
+	ID          string  `json:"id"`
+	ItemID      *string `json:"itemId,omitempty"`
+	Description string  `json:"description"`
+	Qty         float64 `json:"qty"`
+	UOM         string  `json:"uom"`
+}
+
+// RfqQuote is a vendor quote against an RFQ, entered by a buyer or submitted
+// by the vendor through the portal.
 type RfqQuote struct {
 	ID string `json:"id"`
 	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
 	// legacy rows whose number was lost in migration 027.
-	DocNo     string  `json:"docNo"`
-	RfqID     string  `json:"rfqId"`
-	VendorID  string  `json:"vendorId"`
-	Amount    float64 `json:"amount"`
-	Currency  string  `json:"currency"`
-	Notes     string  `json:"notes"`
-	CreatedAt string  `json:"createdAt"`
-	CreatedBy string  `json:"createdBy"`
+	DocNo    string `json:"docNo"`
+	RfqID    string `json:"rfqId"`
+	VendorID string `json:"vendorId"`
+	// Amount is the sum of unitPrice × qty over the lines (the entered amount
+	// on a legacy quote with no lines). Null to buyers while the RFQ is sealed.
+	Amount    *float64       `json:"amount"`
+	Currency  string         `json:"currency"`
+	Notes     string         `json:"notes"`
+	CreatedAt string         `json:"createdAt"`
+	CreatedBy string         `json:"createdBy"`
+	Lines     []RfqQuoteLine `json:"lines"`
+	// SealedUntil is set while the prices are hidden (RFQ due date end, UTC).
+	SealedUntil *string `json:"sealedUntil"`
+	SubmittedBy string  `json:"submittedBy"`
+	SubmittedAt string  `json:"submittedAt"`
+}
+
+// RfqQuoteLine is a quote's offer for one RFQ line. UnitPrice is null to
+// buyers while the RFQ is sealed.
+type RfqQuoteLine struct {
+	RfqLineID    string   `json:"rfqLineId"`
+	UnitPrice    *float64 `json:"unitPrice"`
+	Qty          float64  `json:"qty"`
+	LeadTimeDays *int     `json:"leadTimeDays,omitempty"`
 }
 
 type PoLine struct {

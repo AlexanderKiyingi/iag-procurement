@@ -63,4 +63,7 @@ const (
 	EmitNotification = "procurement.emit_notification"
 	ViewOwnPO        = "procurement.view_own_po"
 	ViewOwnInvoice   = "procurement.view_own_invoice"
+	// Supplier portal tender (decision D6): invited RFQs and own quotes.
+	ViewOwnRfq     = "procurement.view_own_rfq"
+	SubmitOwnQuote = "procurement.submit_own_quote"
 )

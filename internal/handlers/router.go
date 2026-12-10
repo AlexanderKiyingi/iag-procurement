@@ -138,7 +138,9 @@ func (a *API) Mount(r *gin.Engine) {
 				// The queue: what is waiting on the caller's own desks.
 				data.GET("/approvals/desk", a.approvalDesk)
 				data.GET("/rfqs", a.listRfqs)
+				data.GET("/rfqs/:id", a.getRfq)
 				data.GET("/rfqs/:id/quotes", a.listRfqQuotes)
+				data.GET("/rfqs/:id/evaluation", a.getRfqEvaluation)
 				data.GET("/purchase-orders", a.listPOs)
 				data.GET("/purchase-orders/:id", a.getPurchaseOrder)
 				data.GET("/purchase-orders/:id/approval", a.getPurchaseOrderApproval)
@@ -220,6 +222,9 @@ func (a *API) Mount(r *gin.Engine) {
 			portal.GET("/me", middleware.RequirePermission(rbac.ViewOwnPO), a.PortalMe)
 			portal.GET("/purchase-orders", middleware.RequirePermission(rbac.ViewOwnPO), a.PortalPOs)
 			portal.GET("/invoices", middleware.RequirePermission(rbac.ViewOwnInvoice), a.PortalInvoices)
+			portal.GET("/rfqs", middleware.RequirePermission(rbac.ViewOwnRfq), a.PortalRfqs)
+			portal.GET("/rfqs/:id", middleware.RequirePermission(rbac.ViewOwnRfq), a.PortalRfq)
+			portal.PUT("/rfqs/:id/quote", middleware.RequirePermission(rbac.SubmitOwnQuote), a.PortalPutQuote)
 
 			al := sec.Group("")
 			al.Use(middleware.RequirePermission(rbac.ViewAPIAudit))

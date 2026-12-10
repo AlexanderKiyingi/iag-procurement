@@ -113,12 +113,14 @@ func (a *API) deleteBudget(c *gin.Context) {
 }
 
 type patchRfqBody struct {
-	Title            *string   `json:"title"`
-	Status           *string   `json:"status"`
-	DueDate          *string   `json:"dueDate"`          // if present and empty: clear
-	WinnerVendorID   *string   `json:"winnerVendorId"`   // if present and empty: clear
-	InvitedVendorIDs *[]string `json:"invitedVendorIds"` // if present: replace entire list
-	RequisitionID    *string   `json:"requisitionId"`    // if present and empty: clear
+	Title            *string        `json:"title"`
+	Status           *string        `json:"status"`
+	DueDate          *string        `json:"dueDate"`          // if present and empty: clear
+	WinnerVendorID   *string        `json:"winnerVendorId"`   // if present and empty: clear
+	InvitedVendorIDs *[]string      `json:"invitedVendorIds"` // if present: replace entire list
+	RequisitionID    *string        `json:"requisitionId"`    // must name an approved requisition
+	Lines            *[]rfqLineBody `json:"lines"`            // if present: replace (409 once quoted)
+	Sealed           *bool          `json:"sealed"`           // 409 once quoted
 }
 
 // validRfqStatuses is the allowed set for a PATCH status transition on an RFQ.
@@ -178,7 +180,12 @@ func (a *API) patchRfq(c *gin.Context) {
 	var reqID *string
 	if body.RequisitionID != nil {
 		s := strings.TrimSpace(*body.RequisitionID)
-		reqID = &s // empty clears
+		reqID = &s
+	}
+	var lines *[]repo.RfqLineInput
+	if body.Lines != nil {
+		l := rfqLineInputs(*body.Lines)
+		lines = &l
 	}
 	row, err := a.procurement.UpdateRfq(
 		c.Request.Context(),
@@ -189,6 +196,8 @@ func (a *API) patchRfq(c *gin.Context) {
 		winner,
 		body.InvitedVendorIDs,
 		reqID,
+		lines,
+		body.Sealed,
 		authActorEmail(c),
 	)
 	if mapProcurementErr(c, err) {

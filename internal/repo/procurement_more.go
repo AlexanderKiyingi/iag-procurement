@@ -215,17 +215,36 @@ func (p *Procurement) CreateBudget(ctx context.Context, code, period string, all
 	return out, nil
 }
 
-// CreateRfq inserts an RFQ row and audit trail entry.
-func (p *Procurement) CreateRfq(ctx context.Context, title string, dueDate *time.Time, invited []string, requisitionID, auditUser string) (*models.Rfq, error) {
-	title = strings.TrimSpace(title)
+// RfqInput is the body of RFQ create.
+type RfqInput struct {
+	Title         string
+	DueDate       *time.Time
+	Invited       []string
+	RequisitionID string
+	Lines         []RfqLineInput
+	// Sealed defaults to true (decision D6).
+	Sealed *bool
+}
+
+// CreateRfq inserts an RFQ with its lines and an audit trail entry. The
+// requisition is required and must be approved; invited vendors must be
+// active and not suspended. With no lines given, one line describing the
+// requisition is created.
+func (p *Procurement) CreateRfq(ctx context.Context, in RfqInput, auditUser string) (*models.Rfq, error) {
+	title := strings.TrimSpace(in.Title)
 	if title == "" {
 		return nil, fmt.Errorf("%w: title is required", ErrInvalidArgument)
 	}
+	invited := in.Invited
 	if invited == nil {
 		invited = []string{}
 	}
+	sealed := true
+	if in.Sealed != nil {
+		sealed = *in.Sealed
+	}
+	reqID := strings.TrimSpace(in.RequisitionID)
 	docNo := newDocNo("RFQ")
-	status := "Open"
 	now := time.Now().UTC()
 	createdDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 
@@ -235,40 +254,37 @@ func (p *Procurement) CreateRfq(ctx context.Context, title string, dueDate *time
 	}
 	defer tx.Rollback(ctx)
 
+	if err := assertRfqRequisition(ctx, tx, reqID); err != nil {
+		return nil, err
+	}
+	if err := assertInvitable(ctx, tx, invited); err != nil {
+		return nil, err
+	}
 	var id string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO rfqs (doc_no, title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, requisition_id)
-		VALUES ($1,$2,$3,$4,$5,NULL,COALESCE($6::uuid[], '{}'::uuid[]),NULLIF($7,'')::uuid) RETURNING id`,
-		docNo, title, status, dueDate, createdDay, invited, strings.TrimSpace(requisitionID),
+		INSERT INTO rfqs (doc_no, title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, requisition_id, sealed)
+		VALUES ($1,$2,'Open',$3,$4,NULL,COALESCE($5::uuid[], '{}'::uuid[]),$6::uuid,$7) RETURNING id::text`,
+		docNo, title, in.DueDate, createdDay, invited, reqID, sealed,
 	).Scan(&id); err != nil {
+		return nil, err
+	}
+	if err := replaceRfqLines(ctx, tx, id, in.Lines, reqID); err != nil {
 		return nil, err
 	}
 	if auditUser == "" {
 		auditUser = "unknown"
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO audit_entries (username, action, target, detail)
-		VALUES ($1,$2,$3,$4)`,
-		auditUser, "create", id, fmt.Sprintf("invited=%d", len(invited)),
-	); err != nil {
+	if err := p.auditTx(ctx, tx, auditUser, "create", id, fmt.Sprintf("invited=%d sealed=%v", len(invited), sealed)); err != nil {
+		return nil, err
+	}
+	out, err := readRfq(ctx, tx, id)
+	if err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	out := models.Rfq{
-		DocNo:          docNo,
-		ID:             id,
-		Title:          title,
-		Status:         status,
-		CreatedAt:      createdDay.Format("2006-01-02"),
-		InvitedVendors: invited,
-		RequisitionID:  strings.TrimSpace(requisitionID),
-	}
-	if dueDate != nil {
-		out.DueDate = dueDate.UTC().Format("2006-01-02")
-	}
-	return &out, nil
+	return out, nil
 }
 
 // CreateGrn inserts a goods receipt note, its received lines, and an audit

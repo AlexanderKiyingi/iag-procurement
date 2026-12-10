@@ -140,23 +140,16 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 	}
 
 	{
-		rows, err := s.pool.Query(ctx, `
-		SELECT id, COALESCE(doc_no, ''), title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, COALESCE(requisition_id::text, '')
-		FROM rfqs ORDER BY id`)
+		rows, err := s.pool.Query(ctx, `SELECT `+rfqSelectCols+` FROM rfqs ORDER BY id`)
 		if err != nil {
 			return nil, fmt.Errorf("rfqs: %w", err)
 		}
 		for rows.Next() {
-			var q models.Rfq
-			var due, created *time.Time
-			var winner *string
-			if err := rows.Scan(&q.ID, &q.DocNo, &q.Title, &q.Status, &due, &created, &winner, &q.InvitedVendors, &q.RequisitionID); err != nil {
+			q, err := scanRfq(rows)
+			if err != nil {
 				rows.Close()
 				return nil, err
 			}
-			q.DueDate = fdate(due)
-			q.CreatedAt = fdate(created)
-			q.WinnerVendor = winner
 			out.Rfqs = append(out.Rfqs, q)
 		}
 		if err := rows.Err(); err != nil {
@@ -164,6 +157,9 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 			return nil, err
 		}
 		rows.Close()
+		if err := attachRfqLines(ctx, s.pool, out.Rfqs); err != nil {
+			return nil, fmt.Errorf("rfq_lines: %w", err)
+		}
 	}
 
 	linesByPO := map[string][]models.PoLine{}
