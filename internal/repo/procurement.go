@@ -253,5 +253,10 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 	if expectedDate != nil {
 		out.ExpectedDate = expectedDate.UTC().Format("2006-01-02")
 	}
+	// The committed PO read back carries baseTotal and the approval position;
+	// a read failure after commit still returns what was written.
+	if full, err := p.GetPurchaseOrder(ctx, id); err == nil {
+		return full, nil
+	}
 	return &out, nil
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"iag-procurement/backend/internal/models"
+	"iag-procurement/backend/internal/repo"
 )
 
 type postVendorBody struct {
@@ -199,6 +200,10 @@ type postInvoiceBody struct {
 	InvoiceNo          *string `json:"invoiceNo"`
 	VarianceResolution string  `json:"varianceResolution"`
 	DueDate            string  `json:"dueDate"`
+	// Migration 041: carried to finance on approval.
+	Quantity  *float64 `json:"quantity"`
+	VatAmount float64  `json:"vatAmount"`
+	TaxCode   string   `json:"taxCode"`
 }
 
 func (a *API) postInvoice(c *gin.Context) {
@@ -230,12 +235,13 @@ func (a *API) postInvoice(c *gin.Context) {
 	}
 	row, err := a.procurement.CreateInvoice(c.Request.Context(),
 		strings.TrimSpace(body.VendorID), poID, body.Amount, strings.TrimSpace(body.Currency),
-		idate, body.InvoiceNo, strings.TrimSpace(body.VarianceResolution), due, authActorEmail(c))
+		idate, body.InvoiceNo, strings.TrimSpace(body.VarianceResolution), due,
+		repo.InvoiceTax{Quantity: body.Quantity, VatAmount: body.VatAmount, TaxCode: body.TaxCode}, authActorEmail(c))
 	if mapProcurementErr(c, err) {
 		return
 	}
-	// invoice.received event (for iag-finance AP) is enqueued transactionally by
-	// the repo via the outbox; no post-commit emit here.
+	// invoice.received (finance AP) goes out on POST /invoices/:id/approve
+	// (decision D5), not here.
 	a.InvalidateSeedCache(c.Request.Context())
 	c.JSON(http.StatusCreated, row)
 }
@@ -249,6 +255,7 @@ type postContractBody struct {
 	Currency        string  `json:"currency"`
 	Status          string  `json:"status"`
 	CommittedVolume float64 `json:"committedVolume"`
+	Notes           string  `json:"notes"`
 }
 
 func (a *API) postContract(c *gin.Context) {
@@ -273,7 +280,7 @@ func (a *API) postContract(c *gin.Context) {
 	}
 	row, err := a.procurement.CreateContract(c.Request.Context(),
 		strings.TrimSpace(body.VendorID), strings.TrimSpace(body.Title), sd, ed, body.Value,
-		strings.TrimSpace(body.Currency), strings.TrimSpace(body.Status), body.CommittedVolume, authActorEmail(c))
+		strings.TrimSpace(body.Currency), strings.TrimSpace(body.Status), body.CommittedVolume, body.Notes, authActorEmail(c))
 	if mapProcurementErr(c, err) {
 		return
 	}

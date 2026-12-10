@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -373,6 +374,7 @@ func (p *Procurement) UpdateContract(
 	value *float64,
 	currency, status *string,
 	committedVolume *float64,
+	notes *string,
 	auditUser string,
 ) (*models.Contract, error) {
 	id = strings.TrimSpace(id)
@@ -421,9 +423,10 @@ func (p *Procurement) UpdateContract(
 			value = COALESCE($6, value),
 			currency = COALESCE($7, currency),
 			status = COALESCE($8, status),
-			committed_volume = COALESCE($9, committed_volume)
+			committed_volume = COALESCE($9, committed_volume),
+			notes = COALESCE($12, notes)
 		WHERE id = $1`,
-		id, vendorID, title, sdArg, edArg, value, currency, status, committedVolume, setSdArg, setEdArg,
+		id, vendorID, title, sdArg, edArg, value, currency, status, committedVolume, setSdArg, setEdArg, trimPtr(notes),
 	)
 	if err != nil {
 		return nil, err
@@ -443,9 +446,9 @@ func (p *Procurement) UpdateContract(
 	var out models.Contract
 	var sd, ed *time.Time
 	if err := tx.QueryRow(ctx, `
-		SELECT id, COALESCE(doc_no, ''), vendor_id, title, start_date, end_date, value, currency, status, committed_volume
+		SELECT id, COALESCE(doc_no, ''), vendor_id, title, start_date, end_date, value, currency, status, committed_volume, notes
 		FROM contracts WHERE id = $1`, id,
-	).Scan(&out.ID, &out.DocNo, &out.VendorID, &out.Title, &sd, &ed, &out.Value, &out.Currency, &out.Status, &out.CommittedVolume); err != nil {
+	).Scan(&out.ID, &out.DocNo, &out.VendorID, &out.Title, &sd, &ed, &out.Value, &out.Currency, &out.Status, &out.CommittedVolume, &out.Notes); err != nil {
 		return nil, err
 	}
 	if sd != nil {
@@ -491,6 +494,19 @@ func (p *Procurement) DeleteContract(ctx context.Context, id string, auditUser s
 // UpdateInvoice supports clearing invoiceNo, poId, invoiceDate, dueDate by passing pointers to "" (handlers do this).
 // matchStatus is derived by the service on create/approve; the HTTP handler
 // always passes nil, and the parameter remains only for internal callers.
+// InvoiceTaxPatch is the PATCH form of InvoiceTax: nil leaves a field alone.
+type InvoiceTaxPatch struct {
+	Quantity  *float64
+	VatAmount *float64
+	TaxCode   *string
+}
+
+// UpdateInvoice patches an invoice that has not been approved. An approved
+// (or paid) invoice has been booked in finance and is locked: 409, and a
+// credit or debit note is the correction. Status cannot be set to Approved or
+// a payment status here (POST /invoices/:id/approve and finance's payment
+// writeback own those), and matchStatus is computed: any value sent is
+// replaced by the recomputed three-way match.
 func (p *Procurement) UpdateInvoice(
 	ctx context.Context,
 	id string,
@@ -500,6 +516,7 @@ func (p *Procurement) UpdateInvoice(
 	invoiceDate **time.Time,
 	varianceResolution *string,
 	dueDate **time.Time,
+	tax InvoiceTaxPatch,
 	auditUser string,
 ) (*models.Invoice, error) {
 	id = strings.TrimSpace(id)
@@ -508,6 +525,19 @@ func (p *Procurement) UpdateInvoice(
 	}
 	if vendorID != nil && strings.TrimSpace(*vendorID) == "" {
 		return nil, fmt.Errorf("%w: vendorId is required", ErrInvalidArgument)
+	}
+	_ = matchStatus // computed; see doc comment
+	if status != nil {
+		switch strings.ToLower(strings.TrimSpace(*status)) {
+		case "approved":
+			return nil, fmt.Errorf("%w: use POST /invoices/:id/approve", ErrInvalidArgument)
+		case "paid", "part paid", "partially paid":
+			return nil, fmt.Errorf("%w: payment status comes from finance", ErrInvalidArgument)
+		}
+	}
+	if currency != nil {
+		c := currencyOrBase(*currency)
+		currency = &c
 	}
 
 	var invNoArg interface{}
@@ -538,10 +568,6 @@ func (p *Procurement) UpdateInvoice(
 	} else {
 		dateArg = (*time.Time)(nil)
 	}
-	// Three states: absent (leave alone), present-and-nil (clear), present
-	// (set). A single nullable parameter cannot carry all three — "leave
-	// alone" and "clear" both arrive as SQL NULL — so the clear travels as an
-	// explicit flag alongside the value.
 	setDue := dueDate != nil
 	var dueArg interface{}
 	if dueDate != nil && *dueDate != nil {
@@ -561,6 +587,38 @@ func (p *Procurement) UpdateInvoice(
 	}
 	defer tx.Rollback(ctx)
 
+	var curStatus string
+	var curAmount, curVat float64
+	var curQty *float64
+	if err := tx.QueryRow(ctx, `SELECT status, amount, vat_amount, quantity FROM invoices WHERE id::text = $1 FOR UPDATE`, id).
+		Scan(&curStatus, &curAmount, &curVat, &curQty); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if invoiceBooked(curStatus) {
+		return nil, fmt.Errorf("%w: invoice is %s and booked in finance; correct it with a credit or debit note", ErrConflict, curStatus)
+	}
+	nextAmount, nextVat, nextQty := curAmount, curVat, curQty
+	if amount != nil {
+		nextAmount = *amount
+	}
+	if tax.VatAmount != nil {
+		nextVat = *tax.VatAmount
+	}
+	if tax.Quantity != nil {
+		nextQty = tax.Quantity
+	}
+	if err := validateInvoiceTax(nextAmount, nextVat, nextQty); err != nil {
+		return nil, err
+	}
+	var taxCodeArg *string
+	if tax.TaxCode != nil {
+		s := strings.TrimSpace(*tax.TaxCode)
+		taxCodeArg = &s
+	}
+
 	ct, err := tx.Exec(ctx, `
 		UPDATE invoices SET
 			invoice_no = CASE WHEN $2::text IS NULL THEN invoice_no ELSE $2::text END,
@@ -569,18 +627,31 @@ func (p *Procurement) UpdateInvoice(
 			amount = COALESCE($5, amount),
 			currency = COALESCE($6, currency),
 			status = COALESCE($7, status),
-			match_status = COALESCE($8, match_status),
-			invoice_date = CASE WHEN $13::bool THEN $9::date ELSE invoice_date END,
-			variance_resolution = COALESCE($10, variance_resolution),
-			due_date = CASE WHEN $12::bool THEN $11::date ELSE due_date END
-		WHERE id = $1`,
-		id, invNoArg, vendorID, poArg, amount, currency, status, matchStatus, dateArg, resolutionArg, dueArg, setDue, setDateArg,
+			invoice_date = CASE WHEN $12::bool THEN $8::date ELSE invoice_date END,
+			variance_resolution = COALESCE($9, variance_resolution),
+			due_date = CASE WHEN $11::bool THEN $10::date ELSE due_date END,
+			quantity = COALESCE($13, quantity),
+			vat_amount = COALESCE($14, vat_amount),
+			tax_code = COALESCE($15, tax_code)
+		WHERE id::text = $1`,
+		id, invNoArg, vendorID, poArg, amount, currency, status, dateArg, resolutionArg, dueArg, setDue, setDateArg,
+		tax.Quantity, tax.VatAmount, taxCodeArg,
 	)
 	if err != nil {
 		return nil, err
 	}
 	if ct.RowsAffected() == 0 {
 		return nil, ErrNotFound
+	}
+	if poID != nil {
+		// A changed PO link drops the old receipt reference; the match below
+		// finds the new one.
+		if _, err := tx.Exec(ctx, `UPDATE invoices SET grn_id = NULL WHERE id::text = $1`, id); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := p.rematchInvoice(ctx, tx, id); err != nil {
+		return nil, err
 	}
 	if auditUser == "" {
 		auditUser = "unknown"
@@ -591,33 +662,18 @@ func (p *Procurement) UpdateInvoice(
 		return nil, err
 	}
 
-	var out models.Invoice
-	var invNoOut *string
-	var poOut, grnOut *string
-	var dt, pdt, ddt *time.Time
-	if err := tx.QueryRow(ctx, `
-		SELECT id, COALESCE(invoice_no, ''), invoice_no, vendor_id, po_id, grn_id, amount, amount_paid, currency, status, match_status, invoice_date,
-		       payment_date, payment_method, variance_resolution, due_date
-		FROM invoices WHERE id = $1`, id,
-	).Scan(&out.ID, &out.DocNo, &invNoOut, &out.VendorID, &poOut, &grnOut, &out.Amount, &out.AmountPaid, &out.Currency, &out.Status, &out.MatchStatus, &dt,
-		&pdt, &out.PaymentMethod, &out.VarianceResolution, &ddt); err != nil {
+	out, err := scanInvoice(tx.QueryRow(ctx, `SELECT `+invoiceSelectCols+` FROM invoices WHERE id::text = $1`, id))
+	if err != nil {
 		return nil, err
 	}
-	out.InvoiceNo = invNoOut
-	out.PoID = poOut
-	out.GrnID = grnOut
-	if dt != nil {
-		out.InvoiceDate = dt.UTC().Format("2006-01-02")
-	}
-	out.PaymentDate = dayStr(pdt)
-	out.DueDate = dayStr(ddt)
-
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
+// DeleteInvoice removes an invoice that has not been booked in finance.
+// Approved or paid invoices return 409: finance holds an AP item for them.
 func (p *Procurement) DeleteInvoice(ctx context.Context, id string, auditUser string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -628,7 +684,17 @@ func (p *Procurement) DeleteInvoice(ctx context.Context, id string, auditUser st
 		return err
 	}
 	defer tx.Rollback(ctx)
-	ct, err := tx.Exec(ctx, `DELETE FROM invoices WHERE id = $1`, id)
+	var status string
+	if err := tx.QueryRow(ctx, `SELECT status FROM invoices WHERE id::text = $1 FOR UPDATE`, id).Scan(&status); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if invoiceBooked(status) {
+		return fmt.Errorf("%w: invoice is %s and booked in finance; it cannot be deleted", ErrConflict, status)
+	}
+	ct, err := tx.Exec(ctx, `DELETE FROM invoices WHERE id::text = $1`, id)
 	if err != nil {
 		return err
 	}
@@ -644,6 +710,90 @@ func (p *Procurement) DeleteInvoice(ctx context.Context, id string, auditUser st
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// syncPOLines makes a PO's lines equal to next by editing them in place:
+// each incoming line updates the first unused existing line for the same item
+// (keeping its id and received_qty), unmatched incoming lines are inserted, and
+// existing lines left over are deleted. A line that has received anything is
+// never deleted (the caller already refuses line edits after a receipt; this
+// is the backstop).
+func syncPOLines(ctx context.Context, tx pgx.Tx, poID string, next []models.PoLine) error {
+	type cur struct {
+		id       int64
+		itemID   string
+		received float64
+		used     bool
+	}
+	rows, err := tx.Query(ctx, `SELECT id, item_id::text, received_qty FROM po_lines WHERE po_id = $1 ORDER BY id`, poID)
+	if err != nil {
+		return err
+	}
+	var existing []*cur
+	for rows.Next() {
+		c := &cur{}
+		if err := rows.Scan(&c.id, &c.itemID, &c.received); err != nil {
+			rows.Close()
+			return err
+		}
+		existing = append(existing, c)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, ln := range next {
+		item := strings.TrimSpace(ln.ItemID)
+		var match *cur
+		for _, c := range existing {
+			if !c.used && c.itemID == item {
+				match = c
+				break
+			}
+		}
+		if match != nil {
+			match.used = true
+			if _, err := tx.Exec(ctx, `UPDATE po_lines SET qty = $2, unit_price = $3 WHERE id = $1`, match.id, ln.Qty, ln.Price); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO po_lines (po_id, item_id, qty, unit_price) VALUES ($1,$2,$3,$4)`,
+			poID, item, ln.Qty, ln.Price); err != nil {
+			return err
+		}
+	}
+	for _, c := range existing {
+		if c.used {
+			continue
+		}
+		if c.received > 0 {
+			return fmt.Errorf("%w: a received purchase-order line cannot be removed", ErrConflict)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM po_lines WHERE id = $1`, c.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// loadPOLines reads a PO's lines with their running received quantity.
+func loadPOLines(ctx context.Context, q querier, poID string) ([]models.PoLine, error) {
+	rows, err := q.Query(ctx, `SELECT item_id, qty, unit_price, received_qty FROM po_lines WHERE po_id::text = $1 ORDER BY id`, poID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.PoLine{}
+	for rows.Next() {
+		var ln models.PoLine
+		if err := rows.Scan(&ln.ItemID, &ln.Qty, &ln.Price, &ln.ReceivedQty); err != nil {
+			return nil, err
+		}
+		out = append(out, ln)
+	}
+	return out, rows.Err()
 }
 
 // UpdatePurchaseOrder supports replacing lines. expectedDate: if present and nil => clear.
@@ -758,15 +908,8 @@ func (p *Procurement) UpdatePurchaseOrder(
 			total += ln.Qty * ln.Price
 		}
 		totalPtr = &total
-		if _, err := tx.Exec(ctx, `DELETE FROM po_lines WHERE po_id = $1`, id); err != nil {
+		if err := syncPOLines(ctx, tx, id, *lines); err != nil {
 			return nil, err
-		}
-		for _, ln := range *lines {
-			if _, err := tx.Exec(ctx, `INSERT INTO po_lines (po_id, item_id, qty, unit_price) VALUES ($1,$2,$3,$4)`,
-				id, strings.TrimSpace(ln.ItemID), ln.Qty, ln.Price,
-			); err != nil {
-				return nil, err
-			}
 		}
 	}
 
@@ -923,25 +1066,18 @@ func (p *Procurement) UpdatePurchaseOrder(
 	if ex != nil {
 		out.ExpectedDate = ex.UTC().Format("2006-01-02")
 	}
-	out.Items = []models.PoLine{}
-	rows, err := tx.Query(ctx, `SELECT item_id, qty, unit_price FROM po_lines WHERE po_id = $1 ORDER BY id`, id)
+	items, err := loadPOLines(ctx, tx, id)
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
-		var itemID string
-		var qty, price float64
-		if err := rows.Scan(&itemID, &qty, &price); err != nil {
-			rows.Close()
+	out.Items = items
+	{
+		one := []models.Po{out}
+		if err := enrichPOs(ctx, tx, one); err != nil {
 			return nil, err
 		}
-		out.Items = append(out.Items, models.PoLine{ItemID: itemID, Qty: qty, Price: price})
+		out = one[0]
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
@@ -1063,13 +1199,37 @@ func (p *Procurement) UpdateGrn(
 	// news to warehouse and finance. Re-emitting on a notes edit drafted a second
 	// warehouse intake and a second GR/IR accrual for the same delivery.
 	var prevStatus string
-	if err := tx.QueryRow(ctx, `SELECT status FROM grns WHERE id = $1 FOR UPDATE`, id).Scan(&prevStatus); err != nil {
+	var prevPO *string
+	var prevRecognized bool
+	if err := tx.QueryRow(ctx, `SELECT status, po_id::text, budget_recognized FROM grns WHERE id = $1 FOR UPDATE`, id).
+		Scan(&prevStatus, &prevPO, &prevRecognized); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
-	wasPosted := strings.TrimSpace(prevStatus) == "Posted"
+	wasPosted := grnPosted(prevStatus)
+
+	// Moving the receipt to another PO: the new PO must be receivable, and a
+	// receipt whose spend is already recognised against the old PO cannot move
+	// (un-post it first), or the reversal would hit the wrong order.
+	if poID != nil && strings.TrimSpace(*poID) != deref(prevPO) {
+		if prevRecognized {
+			return nil, fmt.Errorf("%w: receipt is posted against PO %s; un-post it before moving it to another PO", ErrConflict, deref(prevPO))
+		}
+		if err := p.assertPOReceivable(ctx, tx, *poID); err != nil {
+			return nil, err
+		}
+	}
+	// Status is stored canonical; a row still carrying a legacy casing is
+	// normalised by any edit.
+	nextStatus := canonicalGrnStatus(prevStatus)
+	if status != nil {
+		if c := canonicalGrnStatus(*status); c != "" {
+			nextStatus = c
+		}
+	}
+	status = &nextStatus
 
 	ct, err := tx.Exec(ctx, `
 		UPDATE grns SET
@@ -1161,6 +1321,11 @@ func (p *Procurement) UpdateGrn(
 			return nil, err
 		}
 	}
+	for _, po := range []string{deref(prevPO), deref(out.PoID)} {
+		if err := p.refreshInvoiceMatchesForPO(ctx, tx, po); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -1198,6 +1363,9 @@ func (p *Procurement) DeleteGrn(ctx context.Context, id string, auditUser string
 	}
 	if ct.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	if err := p.refreshInvoiceMatchesForPO(ctx, tx, deref(poOut)); err != nil {
+		return err
 	}
 	if auditUser == "" {
 		auditUser = "unknown"

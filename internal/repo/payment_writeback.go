@@ -70,12 +70,12 @@ func (p *Procurement) RecordVendorPayment(ctx context.Context, in VendorPayment)
 	defer tx.Rollback(ctx)
 
 	type match struct {
-		id, vendorID, currency string
-		poID                   *string
-		amount, paid           float64
+		id, vendorID, currency, status string
+		poID                           *string
+		amount, paid                   float64
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT i.id::text, i.vendor_id::text, i.po_id::text, i.currency, i.amount, i.amount_paid
+		SELECT i.id::text, i.vendor_id::text, i.po_id::text, i.currency, i.status, i.amount, i.amount_paid
 		FROM invoices i
 		LEFT JOIN vendors v ON v.id = i.vendor_id
 		WHERE (i.invoice_no = $1 OR i.id::text = $1)
@@ -89,7 +89,7 @@ func (p *Procurement) RecordVendorPayment(ctx context.Context, in VendorPayment)
 	var matches []match
 	for rows.Next() {
 		var m match
-		if err := rows.Scan(&m.id, &m.vendorID, &m.poID, &m.currency, &m.amount, &m.paid); err != nil {
+		if err := rows.Scan(&m.id, &m.vendorID, &m.poID, &m.currency, &m.status, &m.amount, &m.paid); err != nil {
 			rows.Close()
 			return err
 		}
@@ -141,6 +141,10 @@ func (p *Procurement) RecordVendorPayment(ctx context.Context, in VendorPayment)
 	if tag.RowsAffected() == 0 {
 		return nil // already recorded this payment ref
 	}
+	// The procurement status does not gate the writeback: finance has already
+	// paid. A payment against an invoice procurement never approved is
+	// recorded the same way, and logged.
+	logIfUnapprovedPayment(inv.id, inv.status, paymentRef)
 
 	paid := inv.paid + amount
 	status := "Part paid"

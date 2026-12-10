@@ -137,6 +137,7 @@ func migrationFiles() []string {
 		"038_procurement_gap_phase0.sql",
 		"039_procurement_gap_budget_integrity.sql",
 		"040_procurement_gap_approval_controls.sql",
+		"041_procurement_gap_receipt_match.sql",
 	}
 }
 

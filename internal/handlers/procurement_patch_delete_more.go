@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"iag-procurement/backend/internal/models"
+	"iag-procurement/backend/internal/repo"
 )
 
 type patchItemBody struct {
@@ -220,6 +221,7 @@ type patchContractBody struct {
 	Currency        *string  `json:"currency"`
 	Status          *string  `json:"status"`
 	CommittedVolume *float64 `json:"committedVolume"`
+	Notes           *string  `json:"notes"`
 }
 
 func (a *API) patchContract(c *gin.Context) {
@@ -278,6 +280,7 @@ func (a *API) patchContract(c *gin.Context) {
 		body.Currency,
 		body.Status,
 		body.CommittedVolume,
+		body.Notes,
 		authActorEmail(c),
 	)
 	if mapProcurementErr(c, err) {
@@ -314,6 +317,9 @@ type patchInvoiceBody struct {
 	InvoiceDate        *string  `json:"invoiceDate"` // if present and empty: clear
 	VarianceResolution *string  `json:"varianceResolution"`
 	DueDate            *string  `json:"dueDate"` // if present and empty: clear
+	Quantity           *float64 `json:"quantity"`
+	VatAmount          *float64 `json:"vatAmount"`
+	TaxCode            *string  `json:"taxCode"`
 }
 
 // validInvoiceStatuses is the allowed set for a PATCH status transition on an
@@ -321,12 +327,13 @@ type patchInvoiceBody struct {
 // the handler refuses to set them here: approved is the approval route's job
 // and paid is written by the finance payment writeback.
 var validInvoiceStatuses = map[string]bool{
-	"pending":   true,
-	"approved":  true,
-	"paid":      true,
-	"disputed":  true,
-	"rejected":  true,
-	"cancelled": true,
+	"pending":          true,
+	"pending approval": true,
+	"approved":         true,
+	"paid":             true,
+	"disputed":         true,
+	"rejected":         true,
+	"cancelled":        true,
 }
 
 const invoiceStatusViaApprovalMsg = "invoice status is set by the approval route; approve via POST /invoices/{id}/approve (paid is recorded by the payment writeback)"
@@ -410,6 +417,7 @@ func (a *API) patchInvoice(c *gin.Context) {
 		datePtr,
 		body.VarianceResolution,
 		duePtr,
+		repo.InvoiceTaxPatch{Quantity: body.Quantity, VatAmount: body.VatAmount, TaxCode: body.TaxCode},
 		authActorEmail(c),
 	)
 	if mapProcurementErr(c, err) {

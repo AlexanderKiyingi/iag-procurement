@@ -218,6 +218,9 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 		}
 		rows.Close()
 	}
+	if err := enrichPOs(ctx, s.pool, out.Pos); err != nil {
+		return nil, fmt.Errorf("purchase_orders: %w", err)
+	}
 
 	linesByGRN := map[string][]models.GrnLine{}
 	{
@@ -270,29 +273,16 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 	}
 
 	{
-		rows, err := s.pool.Query(ctx, `
-		SELECT id, COALESCE(invoice_no, ''), invoice_no, vendor_id, po_id, grn_id, amount, amount_paid, currency, status, match_status, invoice_date, payment_date, payment_method,
-		       variance_resolution, due_date
-		FROM invoices ORDER BY id`)
+		rows, err := s.pool.Query(ctx, `SELECT `+invoiceSelectCols+` FROM invoices ORDER BY id`)
 		if err != nil {
 			return nil, fmt.Errorf("invoices: %w", err)
 		}
 		for rows.Next() {
-			var inv models.Invoice
-			var invNo *string
-			var poID, grnID *string
-			var idate, pdate, ddate *time.Time
-			if err := rows.Scan(&inv.ID, &inv.DocNo, &invNo, &inv.VendorID, &poID, &grnID, &inv.Amount, &inv.AmountPaid, &inv.Currency, &inv.Status, &inv.MatchStatus, &idate, &pdate, &inv.PaymentMethod,
-				&inv.VarianceResolution, &ddate); err != nil {
+			inv, err := scanInvoice(rows)
+			if err != nil {
 				rows.Close()
 				return nil, err
 			}
-			inv.InvoiceNo = invNo
-			inv.PoID = poID
-			inv.GrnID = grnID
-			inv.InvoiceDate = fdate(idate)
-			inv.PaymentDate = fdate(pdate)
-			inv.DueDate = fdate(ddate)
 			out.Invoices = append(out.Invoices, inv)
 		}
 		if err := rows.Err(); err != nil {
@@ -304,14 +294,14 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 
 	{
 		rows, err := s.pool.Query(ctx, `
-		SELECT id, COALESCE(doc_no, ''), vendor_id, title, start_date, end_date, value, currency, status, committed_volume FROM contracts ORDER BY id`)
+		SELECT id, COALESCE(doc_no, ''), vendor_id, title, start_date, end_date, value, currency, status, committed_volume, notes FROM contracts ORDER BY id`)
 		if err != nil {
 			return nil, fmt.Errorf("contracts: %w", err)
 		}
 		for rows.Next() {
 			var ct models.Contract
 			var sd, ed *time.Time
-			if err := rows.Scan(&ct.ID, &ct.DocNo, &ct.VendorID, &ct.Title, &sd, &ed, &ct.Value, &ct.Currency, &ct.Status, &ct.CommittedVolume); err != nil {
+			if err := rows.Scan(&ct.ID, &ct.DocNo, &ct.VendorID, &ct.Title, &sd, &ed, &ct.Value, &ct.Currency, &ct.Status, &ct.CommittedVolume, &ct.Notes); err != nil {
 				rows.Close()
 				return nil, err
 			}

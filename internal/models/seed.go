@@ -158,6 +158,27 @@ type Po struct {
 	// RequisitionID is the source requisition this PO fulfils. Stored since
 	// migration 013 but never returned until now.
 	RequisitionID string `json:"requisitionId,omitempty"`
+	// BaseTotal is Total in the base currency, at the PO's frozen FX rate (or
+	// the current one when it was never stamped). Null when no rate is known.
+	BaseTotal *float64 `json:"baseTotal"`
+	// Approval is the tiered approval position (same object as
+	// GET /purchase-orders/:id/approval). Omitted where it was not loaded.
+	Approval *POApproval `json:"approval,omitempty"`
+}
+
+// POSignature is one tier signature on a purchase order.
+type POSignature struct {
+	Tier int    `json:"tier"`
+	By   string `json:"by"`
+	At   string `json:"at"`
+	Note string `json:"note"`
+}
+
+// POApproval is a PO's position in the tiered flow.
+type POApproval struct {
+	RequiredTiers []int         `json:"requiredTiers"`
+	Signed        []POSignature `json:"signed"`
+	Complete      bool          `json:"complete"`
 }
 
 type Grn struct {
@@ -211,6 +232,19 @@ type Invoice struct {
 	// AmountPaid is the cumulative settlement finance has reported
 	// (finance.payment.made). Status reads "Part paid" until it covers Amount.
 	AmountPaid float64 `json:"amountPaid"`
+	// Migration 041. Quantity is the invoiced quantity (null when not given);
+	// VatAmount/TaxCode split input VAT in finance. Amount stays gross.
+	Quantity  *float64 `json:"quantity"`
+	VatAmount float64  `json:"vatAmount"`
+	TaxCode   string   `json:"taxCode"`
+	// Inputs of the last three-way match: the received value of the PO, what
+	// other invoices on the PO already claim, and the vendor/currency checks.
+	ReceivedValue    float64 `json:"receivedValue"`
+	InvoicedToDate   float64 `json:"invoicedToDate"`
+	VendorMismatch   bool    `json:"vendorMismatch"`
+	CurrencyMismatch bool    `json:"currencyMismatch"`
+	ApprovedAt       string  `json:"approvedAt,omitempty"`
+	ApprovedBy       string  `json:"approvedBy,omitempty"`
 }
 
 type Contract struct {
@@ -228,6 +262,8 @@ type Contract struct {
 	// CommittedVolume is the volume the contract binds the vendor to
 	// (migration 032).
 	CommittedVolume float64 `json:"committedVolume"`
+	// Notes (migration 041) is free text from the contract form.
+	Notes string `json:"notes"`
 }
 
 type Payment struct {

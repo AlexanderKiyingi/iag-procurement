@@ -19,19 +19,10 @@ import (
 // longer set Approved or Rejected; these are the only way there.
 
 // POSignature is one tier signature on a purchase order.
-type POSignature struct {
-	Tier int    `json:"tier"`
-	By   string `json:"by"`
-	At   string `json:"at"`
-	Note string `json:"note"`
-}
+type POSignature = models.POSignature
 
 // POApproval is a PO's position in the tiered flow.
-type POApproval struct {
-	RequiredTiers []int         `json:"requiredTiers"`
-	Signed        []POSignature `json:"signed"`
-	Complete      bool          `json:"complete"`
-}
+type POApproval = models.POApproval
 
 func (p *Procurement) poApprovalTiers(ctx context.Context, q querier) ([]ApprovalTier, error) {
 	rows, err := q.Query(ctx, `

@@ -53,11 +53,11 @@ func TestPaymentWritebackMatchesVendorAndAccumulates(t *testing.T) {
 	vendorA, _, _, poID := receivingFixture(t, p, ctx, 100)
 	vendorB, _, _, _ := receivingFixture(t, p, ctx, 100)
 	no := "SUP-" + uuid.NewString()[:8]
-	invA, err := p.CreateInvoice(ctx, vendorA, &poID, 100, "UGX", nil, &no, "", nil, "ap")
+	invA, err := p.CreateInvoice(ctx, vendorA, &poID, 100, "UGX", nil, &no, "", nil, InvoiceTax{}, "ap")
 	if err != nil {
 		t.Fatalf("invoice A: %v", err)
 	}
-	invB, err := p.CreateInvoice(ctx, vendorB, nil, 300, "UGX", nil, &no, "", nil, "ap")
+	invB, err := p.CreateInvoice(ctx, vendorB, nil, 300, "UGX", nil, &no, "", nil, InvoiceTax{}, "ap")
 	if err != nil {
 		t.Fatalf("invoice B: %v", err)
 	}

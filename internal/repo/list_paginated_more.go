@@ -200,7 +200,7 @@ func (p *Procurement) ListContracts(ctx context.Context, limit, offset int, q st
 			" OR status ILIKE " + sp + " "
 	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, COALESCE(doc_no, ''), vendor_id, title, start_date, end_date, value, currency, status, committed_volume
+		SELECT id, COALESCE(doc_no, ''), vendor_id, title, start_date, end_date, value, currency, status, committed_volume, notes
 		FROM contracts `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
 		return nil, err
@@ -210,7 +210,7 @@ func (p *Procurement) ListContracts(ctx context.Context, limit, offset int, q st
 	for rows.Next() {
 		var ct models.Contract
 		var sd, ed *time.Time
-		if err := rows.Scan(&ct.ID, &ct.DocNo, &ct.VendorID, &ct.Title, &sd, &ed, &ct.Value, &ct.Currency, &ct.Status, &ct.CommittedVolume); err != nil {
+		if err := rows.Scan(&ct.ID, &ct.DocNo, &ct.VendorID, &ct.Title, &sd, &ed, &ct.Value, &ct.Currency, &ct.Status, &ct.CommittedVolume, &ct.Notes); err != nil {
 			return nil, err
 		}
 		ct.StartDate = dayStr(sd)

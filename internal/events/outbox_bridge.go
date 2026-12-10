@@ -58,27 +58,64 @@ func BuildRequisitionOutcome(eventType, requisitionID, pmRequisitionID, workspac
 	return key, body, nil
 }
 
+// InvoiceReceived is the payload of procurement.invoice.received.
+//
+// Since decision D5 it is emitted when the invoice is approved (three-way
+// match cleared), not when it is created. Amounts are decimal strings; empty
+// optional fields are omitted from the wire.
+type InvoiceReceived struct {
+	// DocumentRef is the invoice number (or the invoice id when it has none);
+	// VendorRef is the procurement vendor id. Finance's payment writeback
+	// (finance.payment.made) echoes both, and procurement matches on them.
+	DocumentRef, VendorRef string
+	// PartyID is the vendor's shared party key, when linked.
+	PartyID          string
+	Amount, Currency string
+	PoRef            string
+	DueDate          *time.Time
+	// Dept is the cost centre (requisition dept, else budget dept). Sent as
+	// both dept and costCenter.
+	Dept string
+	// VatAmount / TaxCode split input VAT; Quantity feeds finance's qty match.
+	VatAmount, TaxCode, Quantity string
+}
+
 // BuildInvoiceReceived constructs the CloudEvents envelope for a vendor invoice
 // (consumed by iag-finance to open an AP item) and returns the partition key
-// plus marshaled payload. The repo enqueues it in the invoice-insert tx, so the
-// AP notification can never be lost to a post-commit crash. The wire shape is
-// identical to the legacy direct emit.
-func BuildInvoiceReceived(documentRef, vendorRef, amount, currency, poRef string, dueDate *time.Time) (key string, payload []byte, err error) {
+// plus marshaled payload. The repo enqueues it in the invoice-approval tx, so
+// the AP notification can never be lost to a post-commit crash.
+func BuildInvoiceReceived(in InvoiceReceived) (key string, payload []byte, err error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	data := map[string]any{
-		"documentRef": documentRef,
-		"vendorRef":   vendorRef,
-		"amount":      amount,
-		"currency":    currency,
+		"documentRef": in.DocumentRef,
+		"vendorRef":   in.VendorRef,
+		"amount":      in.Amount,
+		"currency":    in.Currency,
 		"description": "Procurement vendor invoice",
 	}
-	if dueDate != nil {
-		data["dueDate"] = dueDate.Format("2006-01-02")
+	if in.DueDate != nil {
+		data["dueDate"] = in.DueDate.Format("2006-01-02")
 	}
 	// poRef lets iag-finance clear any goods-received (GR/IR) accrual booked for
 	// this PO when the invoice arrives, instead of double-booking the expense.
-	if poRef != "" {
-		data["poRef"] = poRef
+	if in.PoRef != "" {
+		data["poRef"] = in.PoRef
+	}
+	if in.PartyID != "" {
+		data["partyId"] = in.PartyID
+	}
+	if in.Dept != "" {
+		data["dept"] = in.Dept
+		data["costCenter"] = in.Dept
+	}
+	if in.VatAmount != "" {
+		data["vatAmount"] = in.VatAmount
+	}
+	if in.TaxCode != "" {
+		data["taxCode"] = in.TaxCode
+	}
+	if in.Quantity != "" {
+		data["quantity"] = in.Quantity
 	}
 	evt := platformEvent{
 		ID:          uuid.NewString(),
@@ -92,7 +129,7 @@ func BuildInvoiceReceived(documentRef, vendorRef, amount, currency, poRef string
 	if err != nil {
 		return "", nil, err
 	}
-	return documentRef, body, nil
+	return in.DocumentRef, body, nil
 }
 
 // GrnPosted is the payload of procurement.grn.posted.

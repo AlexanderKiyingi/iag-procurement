@@ -8,7 +8,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -399,7 +398,7 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 	if g == nil {
 		return nil
 	}
-	posted := strings.TrimSpace(g.Status) == "Posted"
+	posted := grnPosted(g.Status)
 
 	var alreadyRecognized bool
 	var recognizedAmount float64
@@ -577,38 +576,6 @@ func (p *Procurement) recomputePOReceiptStatus(ctx context.Context, tx pgx.Tx, p
 	return err
 }
 
-// enqueueInvoiceReceived writes procurement.invoice.received into the outbox in
-// the invoice-insert transaction, so iag-finance's AP item commits atomically
-// with the invoice (or not at all). No-op when the outbox is not configured.
-func (p *Procurement) enqueueInvoiceReceived(ctx context.Context, tx pgx.Tx, inv *models.Invoice) error {
-	if p.outbox == nil || inv == nil {
-		return nil
-	}
-	docRef := inv.ID
-	if inv.InvoiceNo != nil && strings.TrimSpace(*inv.InvoiceNo) != "" {
-		docRef = strings.TrimSpace(*inv.InvoiceNo)
-	}
-	currency := inv.Currency
-	if currency == "" {
-		currency = "UGX"
-	}
-	var due *time.Time
-	if inv.InvoiceDate != "" {
-		if t, err := time.Parse("2006-01-02", inv.InvoiceDate); err == nil {
-			due = &t
-		}
-	}
-	poRef := ""
-	if inv.PoID != nil {
-		poRef = strings.TrimSpace(*inv.PoID)
-	}
-	key, payload, err := events.BuildInvoiceReceived(docRef, inv.VendorID, fmt.Sprintf("%.2f", inv.Amount), currency, poRef, due)
-	if err != nil {
-		return err
-	}
-	return p.outbox.EnqueueTx(ctx, tx, events.TypeInvoiceReceived, key, payload)
-}
-
 // enqueueGrnPosted writes procurement.grn.posted into the outbox in the GRN
 // write transaction when the receipt reaches "Posted". The lines and quantity
 // are this GRN's own received lines (falling back to the PO lines only for a
@@ -617,7 +584,7 @@ func (p *Procurement) enqueueInvoiceReceived(ctx context.Context, tx pgx.Tx, inv
 // also carries the PO currency and the cost centre. No-op when the outbox is
 // not configured or the GRN is not yet posted.
 func (p *Procurement) enqueueGrnPosted(ctx context.Context, tx pgx.Tx, g *models.Grn) error {
-	if p.outbox == nil || g == nil || strings.TrimSpace(g.Status) != "Posted" {
+	if p.outbox == nil || g == nil || !grnPosted(g.Status) {
 		return nil
 	}
 	poID := ""

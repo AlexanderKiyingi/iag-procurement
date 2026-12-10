@@ -174,7 +174,7 @@ func (p *Procurement) ListPurchaseOrders(ctx context.Context, limit, offset int,
 
 	// Attach lines for the page in one query.
 	lineRows, err := p.pool.Query(ctx, `
-		SELECT po_id, item_id, qty, unit_price FROM po_lines WHERE po_id = ANY($1) ORDER BY po_id, id`, ids)
+		SELECT po_id, item_id, qty, unit_price, received_qty FROM po_lines WHERE po_id = ANY($1) ORDER BY po_id, id`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +183,7 @@ func (p *Procurement) ListPurchaseOrders(ctx context.Context, limit, offset int,
 	for lineRows.Next() {
 		var poID string
 		var ln models.PoLine
-		if err := lineRows.Scan(&poID, &ln.ItemID, &ln.Qty, &ln.Price); err != nil {
+		if err := lineRows.Scan(&poID, &ln.ItemID, &ln.Qty, &ln.Price, &ln.ReceivedQty); err != nil {
 			return nil, err
 		}
 		byPO[poID] = append(byPO[poID], ln)
@@ -195,6 +195,9 @@ func (p *Procurement) ListPurchaseOrders(ctx context.Context, limit, offset int,
 		if lines, ok := byPO[out[i].ID]; ok {
 			out[i].Items = lines
 		}
+	}
+	if err := enrichPOs(ctx, p.pool, out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -241,7 +244,12 @@ func (p *Procurement) GetPurchaseOrder(ctx context.Context, id string) (*models.
 	if err := lineRows.Err(); err != nil {
 		return nil, err
 	}
-	return &po, nil
+	lineRows.Close()
+	one := []models.Po{po}
+	if err := enrichPOs(ctx, p.pool, one); err != nil {
+		return nil, err
+	}
+	return &one[0], nil
 }
 
 // ListInvoices returns a filtered, paged slice of invoices (q matches invoice
@@ -253,26 +261,17 @@ func (p *Procurement) ListInvoices(ctx context.Context, limit, offset int, q str
 		where = "WHERE COALESCE(invoice_no,'') ILIKE " + sp + " OR id::text ILIKE " + sp + " OR COALESCE(vendor_id::text,'') ILIKE " + sp +
 			" OR status ILIKE " + sp + " OR match_status ILIKE " + sp + " "
 	}
-	rows, err := p.pool.Query(ctx, `
-		SELECT id, COALESCE(invoice_no, ''), invoice_no, vendor_id, po_id, grn_id, amount, amount_paid, currency, status, match_status, invoice_date,
-		       payment_date, payment_method, variance_resolution, due_date
-		FROM invoices `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
+	rows, err := p.pool.Query(ctx, `SELECT `+invoiceSelectCols+` FROM invoices `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []models.Invoice{}
 	for rows.Next() {
-		var inv models.Invoice
-		var idate, pdate, ddate *time.Time
-		if err := rows.Scan(&inv.ID, &inv.DocNo, &inv.InvoiceNo, &inv.VendorID, &inv.PoID, &inv.GrnID, &inv.Amount, &inv.AmountPaid,
-			&inv.Currency, &inv.Status, &inv.MatchStatus, &idate,
-			&pdate, &inv.PaymentMethod, &inv.VarianceResolution, &ddate); err != nil {
+		inv, err := scanInvoice(rows)
+		if err != nil {
 			return nil, err
 		}
-		inv.InvoiceDate = dayStr(idate)
-		inv.PaymentDate = dayStr(pdate)
-		inv.DueDate = dayStr(ddate)
 		out = append(out, inv)
 	}
 	return out, rows.Err()
