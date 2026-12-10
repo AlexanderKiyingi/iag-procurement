@@ -384,6 +384,11 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("shutdown: %v", err)
 	}
+	// After the server drains (no more requests to audit), before the
+	// deferred pool.Close.
+	if err := auditStore.Close(shutdownCtx); err != nil {
+		log.Printf("api audit flush: %v", err)
+	}
 }
 
 // refreshJWKSWithRetry attempts the initial JWKS fetch a bounded number of
