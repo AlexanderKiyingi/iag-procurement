@@ -100,7 +100,7 @@ func (p *Procurement) ListRfqQuotes(ctx context.Context, rfqID string) ([]models
 // requisition, and a budget (explicit budgetID, else the requisition's budget),
 // and takes its initial status from the approval threshold. The RFQ is marked
 // Awarded with its winner recorded. All in one transaction.
-func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, budgetID string, expectedDate *time.Time, auditUser string) (*models.Po, error) {
+func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, budgetID string, expectedDate *time.Time, auditUser string, paymentTerms ...POPaymentTerms) (*models.Po, error) {
 	rfqID = strings.TrimSpace(rfqID)
 	if rfqID == "" {
 		return nil, fmt.Errorf("%w: rfqId is required", ErrInvalidArgument)
@@ -181,6 +181,11 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, bu
 	).Scan(&poID); err != nil {
 		return nil, err
 	}
+	// Payment terms agreed at award travel onto the PO it raises.
+	terms := firstTerms(paymentTerms)
+	if err := applyPOPaymentTerms(ctx, tx, poID, terms); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(ctx, `UPDATE vendors SET open_pos = open_pos + 1 WHERE id = $1`, qVendor); err != nil {
 		return nil, err
 	}
@@ -216,6 +221,12 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, bu
 		ID: poID, VendorID: qVendor, Title: title, Total: qAmount, Currency: qCurrency,
 		Status: status, CreatedAt: createdDay.Format("2006-01-02"), BudgetID: budgetID, Items: []models.PoLine{},
 		RequisitionID: deref(reqID),
+	}
+	if _, v := textArg(terms.Terms); terms.Terms != nil {
+		out.PaymentTerms = v
+	}
+	if _, v := textArg(terms.Method); terms.Method != nil {
+		out.PaymentMethod = v
 	}
 	if expectedDate != nil {
 		out.ExpectedDate = expectedDate.UTC().Format("2006-01-02")

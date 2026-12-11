@@ -373,5 +373,13 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 		rows.Close()
 	}
 
+	// Migration 044 columns, attached by id (see frontend_parity.go).
+	if err := attachRequisitionAssignments(ctx, s.pool, requisitionPtrs(out.Requisitions)); err != nil {
+		return nil, fmt.Errorf("requisition assignments: %w", err)
+	}
+	if err := attachPOPaymentTerms(ctx, s.pool, poPtrs(out.Pos)); err != nil {
+		return nil, fmt.Errorf("po payment terms: %w", err)
+	}
+
 	return out, nil
 }

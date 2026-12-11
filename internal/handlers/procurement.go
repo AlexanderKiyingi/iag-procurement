@@ -28,6 +28,7 @@ type postRequisitionBody struct {
 	Currency string  `json:"currency"`
 	BudgetID string  `json:"budgetId" binding:"required"`
 	Notes    string  `json:"notes"`
+	requisitionAssignmentFields
 }
 
 type postPurchaseOrderBody struct {
@@ -188,6 +189,11 @@ func (a *API) postRequisition(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "neededBy must be YYYY-MM-DD"})
 		return
 	}
+	assignment, err := body.requisitionAssignmentFields.toRepo()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "nextActionDue must be YYYY-MM-DD"})
+		return
+	}
 	row, err := a.procurement.CreateRequisition(
 		c.Request.Context(),
 		strings.TrimSpace(body.Title),
@@ -201,6 +207,7 @@ func (a *API) postRequisition(c *gin.Context) {
 		strings.TrimSpace(body.BudgetID),
 		strings.TrimSpace(body.Notes),
 		authActorEmail(c),
+		assignment,
 	)
 	if mapProcurementErr(c, err) {
 		return

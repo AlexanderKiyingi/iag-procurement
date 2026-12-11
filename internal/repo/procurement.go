@@ -79,7 +79,7 @@ func newDocNo(prefix string) string {
 }
 
 // CreateRequisition inserts a requisition and an audit trail row.
-func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, requester, priority, status string, neededBy *time.Time, total float64, currency, budgetID, notes, auditUser string) (*models.Requisition, error) {
+func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, requester, priority, status string, neededBy *time.Time, total float64, currency, budgetID, notes, auditUser string, assignment ...RequisitionAssignment) (*models.Requisition, error) {
 	currency = currencyOrBase(currency) // blank = platform base (was USD)
 	if priority == "" {
 		priority = "Medium"
@@ -103,6 +103,9 @@ func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, reques
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
 		docNo, title, dept, requester, priority, status, createdDay, neededBy, total, currency, budgetID, strings.TrimSpace(notes),
 	).Scan(&id); err != nil {
+		return nil, err
+	}
+	if err := applyRequisitionAssignment(ctx, tx, id, firstAssignment(assignment)); err != nil {
 		return nil, err
 	}
 
@@ -137,6 +140,9 @@ func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, reques
 	}
 	if neededBy != nil {
 		out.NeededBy = neededBy.UTC().Format("2006-01-02")
+	}
+	if err := attachRequisitionAssignments(ctx, p.pool, []*models.Requisition{&out}); err != nil {
+		return nil, err
 	}
 	return &out, nil
 }

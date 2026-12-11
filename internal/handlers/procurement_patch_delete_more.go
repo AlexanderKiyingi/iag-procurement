@@ -438,6 +438,7 @@ type patchPoBody struct {
 	BudgetID      *string          `json:"budgetId"`
 	Items         *[]models.PoLine `json:"items"`         // if present: replace all lines and recompute total
 	RequisitionID *string          `json:"requisitionId"` // if present and empty: clear
+	poPaymentTermsFields
 }
 
 // validPoStatuses is the allowed set for a PATCH status transition on a PO.
@@ -501,6 +502,7 @@ func (a *API) patchPurchaseOrder(c *gin.Context) {
 		body.Items,
 		reqID,
 		authActorEmail(c),
+		body.poPaymentTermsFields.toRepo(),
 	)
 	if mapProcurementErr(c, err) {
 		return

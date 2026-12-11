@@ -78,6 +78,12 @@ type Requisition struct {
 	PMRequisitionID string `json:"pmRequisitionId,omitempty"`
 	// Notes is the requester's free text (migration 032).
 	Notes string `json:"notes"`
+	// Work assignment (migration 044): the buyer working the requisition and
+	// their next step. Not an approval, so editable in any status. "" = unset;
+	// NextActionDue is YYYY-MM-DD like the other dates.
+	Buyer         string `json:"buyer"`
+	NextAction    string `json:"nextAction"`
+	NextActionDue string `json:"nextActionDue"`
 	// OriginSystem and OriginRef name the request this requisition was raised
 	// from in another service — fleet, operations, project manager — and its
 	// reference there (migration 016). Stored by every intake consumer, never
@@ -131,6 +137,10 @@ type Po struct {
 	ExpectedDate  string   `json:"expectedDate"`
 	BudgetID      string   `json:"budgetId"`
 	Items         []PoLine `json:"items"`
+	// Agreed payment terms and method (migration 044), set on PATCH or carried
+	// from the RFQ award. "" = unset.
+	PaymentTerms  string `json:"paymentTerms"`
+	PaymentMethod string `json:"paymentMethod"`
 	// RequisitionID is the source requisition this PO fulfils. Stored since
 	// migration 013 but never returned until now.
 	RequisitionID string `json:"requisitionId,omitempty"`

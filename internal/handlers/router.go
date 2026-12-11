@@ -144,6 +144,8 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/contracts", a.listContracts)
 				data.GET("/payments", a.listPayments)
 				data.GET("/audit", a.listAudit)
+				// Year summary for the frontend's Reports page.
+				data.GET("/reports/summary", a.getReportsSummary)
 			}
 
 			mut := sec.Group("")

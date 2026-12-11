@@ -134,6 +134,11 @@ func migrationFiles() []string {
 		"035_budget_alerts.sql",
 		"036_budget_currency.sql",
 		"037_budget_control_fixes.sql",
+		// 038–043 are taken by open PRs #11/#12 (procurement gap remediation,
+		// budget decimal + alert email). Whichever merges second must keep this
+		// list in merge order: versions are positional, so a database that has
+		// applied 044 as version 38 must not see 038 inserted ahead of it.
+		"044_frontend_parity_fields.sql",
 	}
 }
 

@@ -86,6 +86,9 @@ type patchRequisitionBody struct {
 	Currency *string  `json:"currency"`
 	BudgetID *string  `json:"budgetId"`
 	Notes    *string  `json:"notes"`
+	// buyer / nextAction / nextActionDue: work assignment, editable in any
+	// status (it is not an approval).
+	requisitionAssignmentFields
 }
 
 func (a *API) patchRequisition(c *gin.Context) {
@@ -133,6 +136,12 @@ func (a *API) patchRequisition(c *gin.Context) {
 		}
 	}
 
+	assignment, err := body.requisitionAssignmentFields.toRepo()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "nextActionDue must be YYYY-MM-DD"})
+		return
+	}
+
 	row, err := a.procurement.UpdateRequisition(
 		c.Request.Context(),
 		id,
@@ -146,6 +155,7 @@ func (a *API) patchRequisition(c *gin.Context) {
 		body.Total,
 		body.Notes,
 		authActorEmail(c),
+		assignment,
 	)
 	if mapProcurementErr(c, err) {
 		return

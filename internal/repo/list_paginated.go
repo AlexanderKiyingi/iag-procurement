@@ -131,7 +131,14 @@ func (p *Procurement) ListRequisitions(ctx context.Context, limit, offset int, q
 		r.NeededBy = dayStr(needed)
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := attachRequisitionAssignments(ctx, p.pool, requisitionPtrs(out)); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ListPurchaseOrders returns a filtered, paged slice of POs with their lines
@@ -196,6 +203,10 @@ func (p *Procurement) ListPurchaseOrders(ctx context.Context, limit, offset int,
 			out[i].Items = lines
 		}
 	}
+	lineRows.Close()
+	if err := attachPOPaymentTerms(ctx, p.pool, poPtrs(out)); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -239,6 +250,10 @@ func (p *Procurement) GetPurchaseOrder(ctx context.Context, id string) (*models.
 		po.Items = append(po.Items, ln)
 	}
 	if err := lineRows.Err(); err != nil {
+		return nil, err
+	}
+	lineRows.Close()
+	if err := attachPOPaymentTerms(ctx, p.pool, []*models.Po{&po}); err != nil {
 		return nil, err
 	}
 	return &po, nil

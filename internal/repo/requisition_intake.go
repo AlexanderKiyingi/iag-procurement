@@ -142,5 +142,8 @@ func (p *Procurement) GetRequisitionByOrigin(ctx context.Context, originSystem, 
 	if needed != nil {
 		r.NeededBy = needed.UTC().Format("2006-01-02")
 	}
+	if err := attachRequisitionAssignments(ctx, p.pool, []*models.Requisition{&r}); err != nil {
+		return nil, err
+	}
 	return &r, nil
 }

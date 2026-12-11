@@ -157,6 +157,7 @@ func (p *Procurement) UpdateRequisition(
 	total *float64,
 	notes *string,
 	auditUser string,
+	assignment ...RequisitionAssignment,
 ) (*models.Requisition, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -219,6 +220,10 @@ func (p *Procurement) UpdateRequisition(
 	if ct.RowsAffected() == 0 {
 		return nil, ErrNotFound
 	}
+	// Work assignment (buyer / next action) is not an approval: no status gate.
+	if err := applyRequisitionAssignment(ctx, tx, id, firstAssignment(assignment)); err != nil {
+		return nil, err
+	}
 
 	if auditUser == "" {
 		auditUser = "unknown"
@@ -256,6 +261,9 @@ func (p *Procurement) UpdateRequisition(
 	out.CreatedAt = createdAt.UTC().Format("2006-01-02")
 	if needed != nil {
 		out.NeededBy = needed.UTC().Format("2006-01-02")
+	}
+	if err := attachRequisitionAssignments(ctx, tx, []*models.Requisition{&out}); err != nil {
+		return nil, err
 	}
 
 	// On a terminal status transition: (1) encumber/release the budget
