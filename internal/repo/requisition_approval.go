@@ -151,6 +151,7 @@ func (p *Procurement) lockRequisitionForApproval(ctx context.Context, tx pgx.Tx,
 	}
 	pmReqID = deref(pmReq)
 	pmOwner = deref(pmOwn)
+	err = attachRequisitionAssignments(ctx, tx, []*models.Requisition{&out})
 	return
 }
 

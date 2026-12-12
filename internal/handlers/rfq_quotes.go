@@ -105,6 +105,8 @@ type awardRfqBody struct {
 	Justification string `json:"justification"`
 	BudgetID      string `json:"budgetId"`
 	ExpectedDate  string `json:"expectedDate"`
+	// Optional; copied onto the PO the award raises.
+	poPaymentTermsFields
 }
 
 // awardRfq awards a winning quote and returns the purchase order it raised.
@@ -132,6 +134,7 @@ func (a *API) awardRfq(c *gin.Context) {
 		strings.TrimSpace(body.BudgetID),
 		ex,
 		authActorEmail(c),
+		body.poPaymentTermsFields.toRepo(),
 	)
 	if mapProcurementErr(c, err) {
 		return

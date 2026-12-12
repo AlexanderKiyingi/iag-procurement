@@ -140,6 +140,7 @@ func migrationFiles() []string {
 		"041_procurement_gap_receipt_match.sql",
 		"042_procurement_gap_tender.sql",
 		"043_budget_alert_emails.sql",
+		"044_frontend_parity_fields.sql",
 	}
 }
 

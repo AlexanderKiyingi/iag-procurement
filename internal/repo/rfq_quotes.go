@@ -802,8 +802,9 @@ func (p *Procurement) EvaluateRfq(ctx context.Context, rfqID string) (*RfqEvalua
 // the source requisition is not approved. The PO inherits the RFQ's
 // requisition and a budget (explicit budgetID, else the requisition's), takes
 // its initial status from the approval threshold, and the RFQ is marked
-// Awarded. All in one transaction.
-func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, justification, budgetID string, expectedDate *time.Time, auditUser string) (*models.Po, error) {
+// Awarded. Payment terms agreed at award travel onto the PO. All in one
+// transaction.
+func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, justification, budgetID string, expectedDate *time.Time, auditUser string, paymentTerms ...POPaymentTerms) (*models.Po, error) {
 	rfqID = strings.TrimSpace(rfqID)
 	if rfqID == "" {
 		return nil, fmt.Errorf("%w: rfqId is required", ErrInvalidArgument)
@@ -937,6 +938,10 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 		if _, err := tx.Exec(ctx, `INSERT INTO po_lines (po_id, item_id, qty, unit_price) VALUES ($1,$2,$3,$4)`, poID, l.ItemID, l.Qty, l.Price); err != nil {
 			return nil, err
 		}
+	}
+	// Payment terms agreed at award travel onto the PO it raises.
+	if err := applyPOPaymentTerms(ctx, tx, poID, firstTerms(paymentTerms)); err != nil {
+		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE vendors SET open_pos = open_pos + 1 WHERE id::text = $1`, win.VendorID); err != nil {
 		return nil, err

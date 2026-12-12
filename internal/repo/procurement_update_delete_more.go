@@ -835,6 +835,7 @@ func (p *Procurement) UpdatePurchaseOrder(
 	lines *[]models.PoLine,
 	requisitionID *string,
 	auditUser string,
+	paymentTerms ...POPaymentTerms,
 ) (*models.Po, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -964,6 +965,9 @@ func (p *Procurement) UpdatePurchaseOrder(
 	}
 	if ct.RowsAffected() == 0 {
 		return nil, ErrNotFound
+	}
+	if err := applyPOPaymentTerms(ctx, tx, id, firstTerms(paymentTerms)); err != nil {
+		return nil, err
 	}
 
 	// Adjust vendor open_pos if vendor changed — and refuse moving an order
@@ -1106,6 +1110,9 @@ func (p *Procurement) UpdatePurchaseOrder(
 			return nil, err
 		}
 		out = one[0]
+	}
+	if err := attachPOPaymentTerms(ctx, tx, []*models.Po{&out}); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
