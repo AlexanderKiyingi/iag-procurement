@@ -156,6 +156,20 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/reports/summary", a.getReportsSummary)
 			}
 
+			// Budget planning (migration 045). The gates admit planners and
+			// readers; planScopeOf narrows each call to the caller's departments.
+			plans := sec.Group("")
+			{
+				read := middleware.RequireAnyPermission(rbac.ViewPlans, rbac.ViewSeed)
+				write := middleware.RequireAnyPermission(rbac.ChangePlans, rbac.ChangeBudget)
+				plans.GET("/plans/budgets", read, a.listPlanBudgets)
+				plans.GET("/budgets/:id/plan", read, a.getBudgetPlan)
+				plans.PUT("/budgets/:id/plan/quarter-caps", write, a.putQuarterCaps)
+				plans.POST("/budgets/:id/plan/:kind", write, a.savePlanEntry)
+				plans.PUT("/budgets/:id/plan/:kind/:entryId", write, a.savePlanEntry)
+				plans.DELETE("/budgets/:id/plan/:kind/:entryId", write, a.deletePlanEntry)
+			}
+
 			mut := sec.Group("")
 			mut.POST("/requisitions", middleware.RequirePermission(rbac.AddRequisition), a.postRequisition)
 			mut.PATCH("/requisitions/:id", middleware.RequirePermission(rbac.ChangeRequisition), a.patchRequisition)

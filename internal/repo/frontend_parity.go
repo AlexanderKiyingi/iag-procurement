@@ -2,6 +2,8 @@ package repo
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -23,10 +25,14 @@ type RequisitionAssignment struct {
 	Buyer         *string
 	NextAction    *string
 	NextActionDue **time.Time
+	// PlanItemID links the requisition to the procurement plan item it
+	// fulfils (migration 045); "" unlinks. The item must be on the
+	// requisition's own budget.
+	PlanItemID *string
 }
 
 func (a RequisitionAssignment) isZero() bool {
-	return a.Buyer == nil && a.NextAction == nil && a.NextActionDue == nil
+	return a.Buyer == nil && a.NextAction == nil && a.NextActionDue == nil && a.PlanItemID == nil
 }
 
 // POPaymentTerms is a partial update of a purchase order's payment terms. Nil
@@ -81,6 +87,35 @@ func applyRequisitionAssignment(ctx context.Context, tx pgx.Tx, id string, a Req
 			next_action_due = CASE WHEN $6::bool THEN $7::date ELSE next_action_due END
 		WHERE id = $1`,
 		id, setBuyer, buyer, setNext, next, setDue, due)
+	if err != nil || a.PlanItemID == nil {
+		return err
+	}
+	return applyRequisitionPlanItem(ctx, tx, id, strings.TrimSpace(*a.PlanItemID))
+}
+
+// applyRequisitionPlanItem sets or clears the plan link. A plan item on
+// another budget is refused: the plan is per allocation, and the request
+// spends from its own budget.
+func applyRequisitionPlanItem(ctx context.Context, tx pgx.Tx, id, planItemID string) error {
+	if planItemID == "" {
+		_, err := tx.Exec(ctx, `UPDATE requisitions SET plan_item_id = NULL WHERE id = $1`, id)
+		return err
+	}
+	var sameBudget bool
+	err := tx.QueryRow(ctx, `
+		SELECT COALESCE(i.budget_id = r.budget_id, FALSE)
+		FROM procurement_plan_items i, requisitions r
+		WHERE i.id::text = $2 AND r.id = $1`, id, planItemID).Scan(&sameBudget)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: plan item %s does not exist", ErrInvalidArgument, planItemID)
+	}
+	if err != nil {
+		return err
+	}
+	if !sameBudget {
+		return fmt.Errorf("%w: the plan item is not on this request's budget allocation", ErrInvalidArgument)
+	}
+	_, err = tx.Exec(ctx, `UPDATE requisitions SET plan_item_id = $2::uuid WHERE id = $1`, id, planItemID)
 	return err
 }
 
@@ -112,20 +147,20 @@ func attachRequisitionAssignments(ctx context.Context, q querier, rs []*models.R
 		byID[r.ID] = append(byID[r.ID], r)
 	}
 	rows, err := q.Query(ctx, `
-		SELECT id::text, COALESCE(buyer, ''), COALESCE(next_action, ''), next_action_due
+		SELECT id::text, COALESCE(buyer, ''), COALESCE(next_action, ''), next_action_due, COALESCE(plan_item_id::text, '')
 		FROM requisitions WHERE id = ANY($1::text[]::uuid[])`, ids)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, buyer, next string
+		var id, buyer, next, planItem string
 		var due *time.Time
-		if err := rows.Scan(&id, &buyer, &next, &due); err != nil {
+		if err := rows.Scan(&id, &buyer, &next, &due, &planItem); err != nil {
 			return err
 		}
 		for _, r := range byID[id] {
-			r.Buyer, r.NextAction, r.NextActionDue = buyer, next, dayStr(due)
+			r.Buyer, r.NextAction, r.NextActionDue, r.PlanItemID = buyer, next, dayStr(due), planItem
 		}
 	}
 	return rows.Err()

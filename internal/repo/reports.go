@@ -106,12 +106,18 @@ type ReportSupplier struct {
 //   - ContractsEndingIn60Days: contracts whose end_date falls in
 //     [today, today+60] and that are not Expired, Terminated, Cancelled or
 //     Closed (not year-filtered)
+//   - PlannedRequisitions / UnplannedRequisitions: the year's requisitions
+//     that went forward (not Draft, Rejected or Cancelled), with and without a
+//     procurement plan item (migration 045). Linking is optional, so the
+//     unplanned count is what bought outside the plan.
 type ReportKPIs struct {
 	CompetitiveRate           float64 `json:"competitiveRate"`
 	InvoiceExceptionRate      float64 `json:"invoiceExceptionRate"`
 	OverdueOrders             int     `json:"overdueOrders"`
 	AvgOpenRequisitionAgeDays float64 `json:"avgOpenRequisitionAgeDays"`
 	ContractsEndingIn60Days   int     `json:"contractsEndingIn60Days"`
+	PlannedRequisitions       int     `json:"plannedRequisitions"`
+	UnplannedRequisitions     int     `json:"unplannedRequisitions"`
 }
 
 // budgetYearSQL is an envelope's year (see ReportsSummary).
@@ -331,6 +337,15 @@ func (p *Procurement) ReportsSummary(ctx context.Context, year int, today time.T
 		WHERE end_date BETWEEN $1::date AND $1::date + 60
 		  AND lower(trim(status)) NOT IN ('expired', 'terminated', 'cancelled', 'closed')`, day,
 	).Scan(&k.ContractsEndingIn60Days); err != nil {
+		return nil, err
+	}
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE plan_item_id IS NOT NULL)::int,
+		       count(*) FILTER (WHERE plan_item_id IS NULL)::int
+		FROM requisitions
+		WHERE EXTRACT(YEAR FROM created_at)::int = $1
+		  AND lower(trim(status)) NOT IN ('draft', 'rejected', 'cancelled')`, year,
+	).Scan(&k.PlannedRequisitions, &k.UnplannedRequisitions); err != nil {
 		return nil, err
 	}
 

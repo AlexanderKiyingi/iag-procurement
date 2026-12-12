@@ -32,6 +32,8 @@ func PermissionDescriptors() []PermissionDescriptor {
 		{Name: "procurement.add_budget", Description: "Create budget envelopes"},
 		{Name: "procurement.change_budget", Description: "Update budget envelopes"},
 		{Name: "procurement.delete_budget", Description: "Delete budget envelopes"},
+		{Name: "procurement.view_plans", Description: "Read work plans, budget work lines and procurement plans"},
+		{Name: "procurement.change_plans", Description: "Edit work plans, budget work lines and procurement plans"},
 		{Name: "procurement.add_rfq", Description: "Create requests for quotation"},
 		{Name: "procurement.change_rfq", Description: "Update requests for quotation"},
 		{Name: "procurement.delete_rfq", Description: "Delete requests for quotation"},

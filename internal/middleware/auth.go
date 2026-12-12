@@ -73,6 +73,22 @@ func HasPerm(c *gin.Context, code string) bool {
 	return false
 }
 
+// RequireAnyPermission passes when the principal holds at least one of codes,
+// resolved as HasPerm resolves them.
+func RequireAnyPermission(codes ...string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		for _, code := range codes {
+			if HasPerm(c, code) {
+				c.Next()
+				return
+			}
+		}
+		apierr.WriteWith(c, http.StatusForbidden, apierr.CodeForbidden,
+			"permission denied: one of "+strings.Join(codes, ", "),
+			gin.H{"required_permission": codes[0], "any_of": codes})
+	}
+}
+
 // RequirePermission checks platform JWT permissions (gateway/jwt) or legacy local RBAC.
 func RequirePermission(code string) gin.HandlerFunc {
 	return func(c *gin.Context) {
