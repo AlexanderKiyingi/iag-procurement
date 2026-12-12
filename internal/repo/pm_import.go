@@ -60,6 +60,9 @@ type PMImport struct {
 	Payee         string
 	Justification string
 	SourceEventID string
+	// PMProjectID is the Project Management project, when the upstream request
+	// names one (governance requisitions).
+	PMProjectID string
 	// Upstream is the approval the request already carried upstream, if any.
 	// Recorded as context; the requisition still lands Pending Approval.
 	Upstream *models.UpstreamApproval
@@ -126,10 +129,10 @@ func (p *Procurement) ImportPMRequisition(ctx context.Context, in PMImport) (*mo
 	}
 	var id string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id, pm_requisition_id, pm_workspace_owner, payee, justification, pm_kind, upstream_approval)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,$8,$9,NULLIF($10,'')::uuid,$11,$12,$13,$14,$15,$16) RETURNING id`,
+		INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id, pm_requisition_id, pm_workspace_owner, payee, justification, pm_kind, upstream_approval, pm_project_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,$8,$9,NULLIF($10,'')::uuid,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
 		docNo, title, dept, requester, priority, status, createdDay, total, currency, strings.TrimSpace(budgetID), pmID, pmOwnerArg,
-		strings.TrimSpace(payee), strings.TrimSpace(justification), kind, in.Upstream,
+		strings.TrimSpace(payee), strings.TrimSpace(justification), kind, in.Upstream, strings.TrimSpace(in.PMProjectID),
 	).Scan(&id); err != nil {
 		return nil, err
 	}
@@ -161,7 +164,64 @@ func (p *Procurement) ImportPMRequisition(ctx context.Context, in PMImport) (*mo
 		BudgetID:         budgetID,
 		UpstreamApproval: in.Upstream,
 		PMRequisitionID:  pmID,
+		PMProjectID:      strings.TrimSpace(in.PMProjectID),
 	}, nil
+}
+
+// GovernanceConversion is contract-management converting a governance
+// requisition into a contract (contracts.requisition.converted).
+type GovernanceConversion struct {
+	RequisitionRef string // the governance requisition number (or id): pm_requisition_id here
+	ContractID     string
+	ContractNumber string
+	PMProjectID    string
+	At             time.Time
+}
+
+// RecordGovernanceConversion marks the imported request converted into its
+// contract. It returns the request id, or ErrNotFound when no governance
+// request has that reference. A repeat changes nothing; a project already
+// known is kept.
+func (p *Procurement) RecordGovernanceConversion(ctx context.Context, in GovernanceConversion) (string, error) {
+	ref := strings.TrimSpace(in.RequisitionRef)
+	if ref == "" {
+		return "", fmt.Errorf("%w: requisition reference required", ErrInvalidArgument)
+	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	var id string
+	var already bool
+	err = tx.QueryRow(ctx, `
+		SELECT id::text, cm_converted_at IS NOT NULL FROM requisitions
+		WHERE pm_requisition_id = $1 AND pm_kind = $2
+		FOR UPDATE`, ref, PMKindGovernance).Scan(&id, &already)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if already {
+		return id, nil
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE requisitions SET
+		    cm_contract_id = NULLIF($2, ''), cm_contract_number = NULLIF($3, ''), cm_converted_at = $4,
+		    pm_project_id = CASE WHEN pm_project_id = '' THEN $5 ELSE pm_project_id END
+		WHERE id::text = $1`,
+		id, strings.TrimSpace(in.ContractID), strings.TrimSpace(in.ContractNumber), in.At, strings.TrimSpace(in.PMProjectID)); err != nil {
+		return "", err
+	}
+	detail := fmt.Sprintf("converted into contract %s (%s) in contract management", strings.TrimSpace(in.ContractNumber), strings.TrimSpace(in.ContractID))
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO audit_entries (username, action, target, detail)
+		VALUES ($1,$2,$3,$4)`, "contract-management", "requisition.converted_to_contract", id, detail); err != nil {
+		return "", err
+	}
+	return id, tx.Commit(ctx)
 }
 
 // PMLink represents the PM workspace fields stored on a procurement requisition.

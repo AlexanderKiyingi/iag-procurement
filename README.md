@@ -132,6 +132,7 @@ A requisition links to a plan item with `planItemId` on create/PATCH (`""` unlin
 | Direction | Topic | Purpose |
 |-----------|-------|---------|
 | Consume | `iag.commercial` | Requisition import: PM (`pm.requisition.submitted`) and governance (`contracts.requisition.approved`) |
+| Consume | `iag.commercial` | `contracts.requisition.converted`: the imported governance request records its contract (`contractId`, `contractNumber`, `convertedToContractAt`) and can no longer be ordered here (RFQ, PO or award → 409). Governance imports also keep `pmProjectId` (migration 048). |
 | Consume | `iag.operations` | Inbound procurement requests (`procurement.requested`); warehouse low-stock signal (`warehouse.stock.below_minimum`, audit-logged) |
 | Consume | `iag.supply-chain` | Party sync (`scm.party.created`, `scm.party.updated`, `scm.party.portal_linked`) |
 
