@@ -172,6 +172,9 @@ type postGrnBody struct {
 	QCStatus        string           `json:"qcStatus"`
 	Warehouse       string           `json:"warehouse"`
 	Notes           string           `json:"notes"`
+	// DeliveryNoteID receives a supplier's delivery note (migration 047);
+	// with no lines the receipt takes the note's lines at the order's prices.
+	DeliveryNoteID string `json:"deliveryNoteId"`
 }
 
 func (a *API) postGrn(c *gin.Context) {
@@ -200,7 +203,7 @@ func (a *API) postGrn(c *gin.Context) {
 		strings.TrimSpace(body.VendorID), poID, strings.TrimSpace(body.ReceivedBy), strings.TrimSpace(body.Status),
 		rd, body.Lines,
 		body.QualityCritical, strings.TrimSpace(body.QCStatus), strings.TrimSpace(body.Warehouse), strings.TrimSpace(body.Notes),
-		authActorEmail(c))
+		authActorEmail(c), repo.GrnExtras{DeliveryNoteID: strings.TrimSpace(body.DeliveryNoteID)})
 	if mapProcurementErr(c, err) {
 		return
 	}

@@ -34,6 +34,9 @@ type QuoteLineInput struct {
 	UnitPrice    float64
 	Qty          float64
 	LeadTimeDays *int
+	// NoBid declines this line (migration 047): no price, stored with qty 0
+	// and left out of the amount, evaluation and award.
+	NoBid bool
 }
 
 // QuoteInput is a quote body (buyer-entered or vendor-submitted). Amount is
@@ -344,7 +347,7 @@ func loadQuotes(ctx context.Context, q querier, rfqID, vendorID string) ([]model
 		return out, err
 	}
 	lrows, err := q.Query(ctx, `
-		SELECT ql.quote_id::text, ql.rfq_line_id::text, ql.unit_price, ql.qty, ql.lead_time_days
+		SELECT ql.quote_id::text, ql.rfq_line_id::text, ql.unit_price, ql.qty, ql.lead_time_days, ql.no_bid
 		FROM rfq_quote_lines ql JOIN rfq_lines rl ON rl.id = ql.rfq_line_id
 		WHERE ql.quote_id::text = ANY($1) ORDER BY ql.quote_id, rl.line_no`, ids)
 	if err != nil {
@@ -356,10 +359,12 @@ func loadQuotes(ctx context.Context, q querier, rfqID, vendorID string) ([]model
 		var qid string
 		var l models.RfqQuoteLine
 		var price float64
-		if err := lrows.Scan(&qid, &l.RfqLineID, &price, &l.Qty, &l.LeadTimeDays); err != nil {
+		if err := lrows.Scan(&qid, &l.RfqLineID, &price, &l.Qty, &l.LeadTimeDays, &l.NoBid); err != nil {
 			return nil, err
 		}
-		l.UnitPrice = &price
+		if !l.NoBid {
+			l.UnitPrice = &price
+		}
 		by[qid] = append(by[qid], l)
 	}
 	if err := lrows.Err(); err != nil {
@@ -440,6 +445,7 @@ func (p *Procurement) saveQuote(ctx context.Context, tx pgx.Tx, st rfqState, quo
 			return "", 0, fmt.Errorf("%w: a quote on this RFQ needs lines (rfqLineId, unitPrice, qty)", ErrInvalidArgument)
 		}
 		seen := map[string]bool{}
+		bid := false
 		amount = 0
 		for i := range lines {
 			ln := &lines[i]
@@ -452,6 +458,14 @@ func (p *Procurement) saveQuote(ctx context.Context, tx pgx.Tx, st rfqState, quo
 				return "", 0, fmt.Errorf("%w: quote line %d repeats rfqLineId %s", ErrInvalidArgument, i+1, ln.RfqLineID)
 			}
 			seen[ln.RfqLineID] = true
+			if ln.NoBid {
+				if ln.UnitPrice != 0 {
+					return "", 0, fmt.Errorf("%w: quote line %d is a no-bid; leave its price empty", ErrInvalidArgument, i+1)
+				}
+				ln.Qty, ln.LeadTimeDays = 0, nil
+				continue
+			}
+			bid = true
 			if ln.UnitPrice < 0 || ln.Qty < 0 {
 				return "", 0, fmt.Errorf("%w: quote line %d: unitPrice and qty cannot be negative", ErrInvalidArgument, i+1)
 			}
@@ -462,6 +476,9 @@ func (p *Procurement) saveQuote(ctx context.Context, tx pgx.Tx, st rfqState, quo
 				return "", 0, fmt.Errorf("%w: quote line %d: leadTimeDays cannot be negative", ErrInvalidArgument, i+1)
 			}
 			amount += ln.UnitPrice * ln.Qty
+		}
+		if !bid {
+			return "", 0, fmt.Errorf("%w: a quote needs a price on at least one line; to decline the whole RFQ, send no quote", ErrInvalidArgument)
 		}
 	} else if len(lines) > 0 {
 		return "", 0, fmt.Errorf("%w: this RFQ has no lines; send amount instead", ErrInvalidArgument)
@@ -489,8 +506,8 @@ func (p *Procurement) saveQuote(ctx context.Context, tx pgx.Tx, st rfqState, quo
 	}
 	for _, ln := range lines {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO rfq_quote_lines (quote_id, rfq_line_id, unit_price, qty, lead_time_days) VALUES ($1,$2,$3,$4,$5)`,
-			quoteID, ln.RfqLineID, ln.UnitPrice, ln.Qty, ln.LeadTimeDays); err != nil {
+			INSERT INTO rfq_quote_lines (quote_id, rfq_line_id, unit_price, qty, lead_time_days, no_bid) VALUES ($1,$2,$3,$4,$5,$6)`,
+			quoteID, ln.RfqLineID, ln.UnitPrice, ln.Qty, ln.LeadTimeDays, ln.NoBid); err != nil {
 			return "", 0, err
 		}
 	}
