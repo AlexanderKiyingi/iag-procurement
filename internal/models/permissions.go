@@ -16,6 +16,10 @@ func PermissionDescriptors() []PermissionDescriptor {
 		{Name: "procurement.approve_requisition_tier1", Description: "Approve requisitions at tier 1 (lowest amount band)"},
 		{Name: "procurement.approve_requisition_tier2", Description: "Approve requisitions at tier 2 (mid amount band)"},
 		{Name: "procurement.approve_requisition_tier3", Description: "Approve requisitions at tier 3 (highest amount band)"},
+		{Name: "procurement.charge_other_dept", Description: "Charge a requisition to another department's budget"},
+		{Name: "procurement.approve_purchase_order_tier1", Description: "Approve purchase orders at tier 1 (lowest amount band)"},
+		{Name: "procurement.approve_purchase_order_tier2", Description: "Approve purchase orders at tier 2 (mid amount band)"},
+		{Name: "procurement.approve_purchase_order_tier3", Description: "Approve purchase orders at tier 3 (highest amount band)"},
 		{Name: "procurement.add_purchase_order", Description: "Create purchase orders with lines"},
 		{Name: "procurement.change_purchase_order", Description: "Update purchase orders"},
 		{Name: "procurement.delete_purchase_order", Description: "Delete purchase orders"},
@@ -46,5 +50,7 @@ func PermissionDescriptors() []PermissionDescriptor {
 		{Name: "procurement.emit_notification", Description: "Trigger signal / email demos"},
 		{Name: "procurement.view_own_po", Description: "View own purchase orders (vendor portal)"},
 		{Name: "procurement.view_own_invoice", Description: "View own invoices (vendor portal)"},
+		{Name: "procurement.view_own_rfq", Description: "View RFQs the vendor is invited to (vendor portal)"},
+		{Name: "procurement.submit_own_quote", Description: "Submit or replace the vendor's own quote (vendor portal)"},
 	}
 }

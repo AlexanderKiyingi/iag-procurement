@@ -16,6 +16,7 @@ import (
 	"iag-procurement/backend/internal/middleware"
 	"iag-procurement/backend/internal/models"
 	"iag-procurement/backend/internal/notifications"
+	"iag-procurement/backend/internal/rbac"
 	"iag-procurement/backend/internal/repo"
 )
 
@@ -26,8 +27,10 @@ type postRequisitionBody struct {
 	NeededBy string  `json:"neededBy"`
 	Total    float64 `json:"total"`
 	Currency string  `json:"currency"`
-	BudgetID string  `json:"budgetId" binding:"required"`
-	Notes    string  `json:"notes"`
+	// BudgetID is optional: omitted resolves the dept's open envelope.
+	BudgetID string `json:"budgetId"`
+	Notes    string `json:"notes"`
+	requisitionAssignmentFields
 }
 
 type postPurchaseOrderBody struct {
@@ -38,6 +41,16 @@ type postPurchaseOrderBody struct {
 	ExpectedDate  string          `json:"expectedDate"`
 	RequisitionID string          `json:"requisitionId"` // optional: source requisition for traceability
 	Items         []models.PoLine `json:"items" binding:"required,min=1"`
+}
+
+// requisitionCtx is the request context, marked when the caller may charge a
+// requisition to another department's budget (procurement.charge_other_dept).
+func requisitionCtx(c *gin.Context) context.Context {
+	ctx := c.Request.Context()
+	if middleware.HasPerm(c, rbac.ChargeOtherDept) {
+		ctx = repo.WithChargeOtherDept(ctx)
+	}
+	return ctx
 }
 
 func authActorEmail(c *gin.Context) string {
@@ -188,8 +201,13 @@ func (a *API) postRequisition(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "neededBy must be YYYY-MM-DD"})
 		return
 	}
+	assignment, err := body.requisitionAssignmentFields.toRepo()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "nextActionDue must be YYYY-MM-DD"})
+		return
+	}
 	row, err := a.procurement.CreateRequisition(
-		c.Request.Context(),
+		requisitionCtx(c),
 		strings.TrimSpace(body.Title),
 		strings.TrimSpace(body.Dept),
 		authActorEmail(c),
@@ -201,6 +219,7 @@ func (a *API) postRequisition(c *gin.Context) {
 		strings.TrimSpace(body.BudgetID),
 		strings.TrimSpace(body.Notes),
 		authActorEmail(c),
+		assignment,
 	)
 	if mapProcurementErr(c, err) {
 		return

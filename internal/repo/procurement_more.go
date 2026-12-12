@@ -23,31 +23,13 @@ func (p *Procurement) GetInvoice(ctx context.Context, id string) (*models.Invoic
 	if id == "" {
 		return nil, fmt.Errorf("%w: id is required", ErrInvalidArgument)
 	}
-	var inv models.Invoice
-	var invNo, poID, grnID *string
-	var idate, pdate, ddate *time.Time
-	err := p.pool.QueryRow(ctx, `
-		SELECT id, invoice_no, vendor_id, po_id, grn_id, amount, currency, status, match_status, invoice_date, payment_date, payment_method,
-		       variance_resolution, due_date
-		FROM invoices WHERE id = $1`, id,
-	).Scan(&inv.ID, &invNo, &inv.VendorID, &poID, &grnID, &inv.Amount, &inv.Currency, &inv.Status, &inv.MatchStatus, &idate, &pdate, &inv.PaymentMethod,
-		&inv.VarianceResolution, &ddate)
+	inv, err := scanInvoice(p.pool.QueryRow(ctx, `SELECT `+invoiceSelectCols+` FROM invoices WHERE id::text = $1`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	inv.InvoiceNo = invNo
-	inv.PoID = poID
-	inv.GrnID = grnID
-	if idate != nil {
-		inv.InvoiceDate = idate.UTC().Format("2006-01-02")
-	}
-	if pdate != nil {
-		inv.PaymentDate = pdate.UTC().Format("2006-01-02")
-	}
-	inv.DueDate = dayStr(ddate)
 	return &inv, nil
 }
 
@@ -192,8 +174,9 @@ func (p *Procurement) CreateBudget(ctx context.Context, code, period string, all
 	}
 	// budgets.code already carries the human-facing reference, so there is no
 	// doc_no here; the key is the column's own gen_random_uuid().
-	committed, spent := 0.0, 0.0
-	remaining := allocated - committed - spent
+	// Written as an exact decimal: a float64 parameter would store 0.3 as
+	// 0.299999999999999988898 and skew every later overspend comparison.
+	alloc := money(allocated)
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -205,8 +188,8 @@ func (p *Procurement) CreateBudget(ctx context.Context, code, period string, all
 	var id string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO budgets (code, period, allocated, committed, spent, remaining, dept, period_end)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8::date) RETURNING id`,
-		code, period, allocated, committed, spent, remaining, dept, periodEnd,
+		VALUES ($1,$2,$3,0,0,$3,$4,$5::date) RETURNING id`,
+		code, period, alloc, dept, periodEnd,
 	).Scan(&id); err != nil {
 		return nil, err
 	}
@@ -225,7 +208,7 @@ func (p *Procurement) CreateBudget(ctx context.Context, code, period string, all
 	}
 	out := &models.Budget{
 		ID: id, Code: code, Period: period, Allocated: allocated,
-		Committed: committed, Spent: spent, Remaining: remaining, Dept: dept,
+		Remaining: allocated, Dept: dept,
 	}
 	if pe, ok := DerivePeriodEnd(period); ok {
 		out.PeriodEnd = pe.Format("2006-01-02")
@@ -233,17 +216,36 @@ func (p *Procurement) CreateBudget(ctx context.Context, code, period string, all
 	return out, nil
 }
 
-// CreateRfq inserts an RFQ row and audit trail entry.
-func (p *Procurement) CreateRfq(ctx context.Context, title string, dueDate *time.Time, invited []string, requisitionID, auditUser string) (*models.Rfq, error) {
-	title = strings.TrimSpace(title)
+// RfqInput is the body of RFQ create.
+type RfqInput struct {
+	Title         string
+	DueDate       *time.Time
+	Invited       []string
+	RequisitionID string
+	Lines         []RfqLineInput
+	// Sealed defaults to true (decision D6).
+	Sealed *bool
+}
+
+// CreateRfq inserts an RFQ with its lines and an audit trail entry. The
+// requisition is required and must be approved; invited vendors must be
+// active and not suspended. With no lines given, one line describing the
+// requisition is created.
+func (p *Procurement) CreateRfq(ctx context.Context, in RfqInput, auditUser string) (*models.Rfq, error) {
+	title := strings.TrimSpace(in.Title)
 	if title == "" {
 		return nil, fmt.Errorf("%w: title is required", ErrInvalidArgument)
 	}
+	invited := in.Invited
 	if invited == nil {
 		invited = []string{}
 	}
+	sealed := true
+	if in.Sealed != nil {
+		sealed = *in.Sealed
+	}
+	reqID := strings.TrimSpace(in.RequisitionID)
 	docNo := newDocNo("RFQ")
-	status := "Open"
 	now := time.Now().UTC()
 	createdDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 
@@ -253,39 +255,37 @@ func (p *Procurement) CreateRfq(ctx context.Context, title string, dueDate *time
 	}
 	defer tx.Rollback(ctx)
 
+	if err := assertRfqRequisition(ctx, tx, reqID); err != nil {
+		return nil, err
+	}
+	if err := assertInvitable(ctx, tx, invited); err != nil {
+		return nil, err
+	}
 	var id string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO rfqs (doc_no, title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, requisition_id)
-		VALUES ($1,$2,$3,$4,$5,NULL,COALESCE($6::uuid[], '{}'::uuid[]),NULLIF($7,'')::uuid) RETURNING id`,
-		docNo, title, status, dueDate, createdDay, invited, strings.TrimSpace(requisitionID),
+		INSERT INTO rfqs (doc_no, title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, requisition_id, sealed)
+		VALUES ($1,$2,'Open',$3,$4,NULL,COALESCE($5::uuid[], '{}'::uuid[]),$6::uuid,$7) RETURNING id::text`,
+		docNo, title, in.DueDate, createdDay, invited, reqID, sealed,
 	).Scan(&id); err != nil {
+		return nil, err
+	}
+	if err := replaceRfqLines(ctx, tx, id, in.Lines, reqID); err != nil {
 		return nil, err
 	}
 	if auditUser == "" {
 		auditUser = "unknown"
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO audit_entries (username, action, target, detail)
-		VALUES ($1,$2,$3,$4)`,
-		auditUser, "create", id, fmt.Sprintf("invited=%d", len(invited)),
-	); err != nil {
+	if err := p.auditTx(ctx, tx, auditUser, "create", id, fmt.Sprintf("invited=%d sealed=%v", len(invited), sealed)); err != nil {
+		return nil, err
+	}
+	out, err := readRfq(ctx, tx, id)
+	if err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	out := models.Rfq{
-		ID:             id,
-		Title:          title,
-		Status:         status,
-		CreatedAt:      createdDay.Format("2006-01-02"),
-		InvitedVendors: invited,
-		RequisitionID:  strings.TrimSpace(requisitionID),
-	}
-	if dueDate != nil {
-		out.DueDate = dueDate.UTC().Format("2006-01-02")
-	}
-	return &out, nil
+	return out, nil
 }
 
 // CreateGrn inserts a goods receipt note, its received lines, and an audit
@@ -300,6 +300,7 @@ func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *stri
 	if vendorID == "" {
 		return nil, fmt.Errorf("%w: vendorId is required", ErrInvalidArgument)
 	}
+	status = canonicalGrnStatus(status)
 	if status == "" {
 		status = "Draft"
 	}
@@ -365,7 +366,8 @@ func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *stri
 		return nil, err
 	}
 	out := &models.Grn{
-		ID: id, PoID: poID, VendorID: vendorID, ReceivedDate: rd.UTC().Format("2006-01-02"),
+		DocNo: docNo,
+		ID:    id, PoID: poID, VendorID: vendorID, ReceivedDate: rd.UTC().Format("2006-01-02"),
 		ReceivedBy: receivedBy, Status: status, Lines: lines,
 		QualityCritical: qualityCritical, QCStatus: qcStatus, Warehouse: warehouse, Notes: notes,
 	}
@@ -375,11 +377,42 @@ func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *stri
 	if err := p.enqueueGrnPosted(ctx, tx, out); err != nil {
 		return nil, err
 	}
+	if poID != nil {
+		if err := p.refreshInvoiceMatchesForPO(ctx, tx, *poID); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
+
+// canonicalGrnStatus stores a receipt status in one casing. "received" and
+// "posted" in any case are both Posted: spend recognition, the QC gate,
+// grn.posted and the three-way match all key on Posted, and a receipt saved
+// as "Received" used to skip the first three while counting for the last.
+func canonicalGrnStatus(status string) string {
+	s := strings.TrimSpace(status)
+	switch strings.ToLower(s) {
+	case "":
+		return ""
+	case "posted", "received":
+		return "Posted"
+	case "draft":
+		return "Draft"
+	case "cancelled", "canceled":
+		return "Cancelled"
+	case "pending", "pending qc", "pending inspection":
+		return "Pending QC"
+	case "rejected":
+		return "Rejected"
+	}
+	return s
+}
+
+// grnPosted reports a posted receipt, whatever casing it was stored in.
+func grnPosted(status string) bool { return canonicalGrnStatus(status) == "Posted" }
 
 // grnQCGate is the server-side QC hold: a receipt flagged quality-critical may
 // not carry Posted status until QC has released it. Posting is what recognises
@@ -387,7 +420,7 @@ func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *stri
 // receipt still under inspection must not get there on a client-side check
 // alone.
 func grnQCGate(status string, qualityCritical bool, qcStatus string) error {
-	if !qualityCritical || !strings.EqualFold(strings.TrimSpace(status), "Posted") {
+	if !qualityCritical || !grnPosted(status) {
 		return nil
 	}
 	if strings.EqualFold(strings.TrimSpace(qcStatus), "Released") {
@@ -396,18 +429,31 @@ func grnQCGate(status string, qualityCritical bool, qcStatus string) error {
 	return fmt.Errorf("%w: quality-critical receipt cannot be posted until QC status is Released", ErrConflict)
 }
 
-// CreateInvoice inserts an AP invoice row and audit trail entry.
+// InvoiceTax carries the invoice fields finance reads off
+// procurement.invoice.received besides the amount (migration 041).
+type InvoiceTax struct {
+	Quantity  *float64
+	VatAmount float64
+	TaxCode   string
+}
+
+// CreateInvoice inserts an AP invoice row and audit trail entry, and runs the
+// three-way match. Finance hears of it only on approval (decision D5).
 //
 // varianceResolution and dueDate are the payables-form fields of migration
 // 032; the resolution is what ApproveInvoice requires once the invoice differs
-// from its PO by more than the configured tolerance.
-func (p *Procurement) CreateInvoice(ctx context.Context, vendorID string, poID *string, amount float64, currency string, invoiceDate *time.Time, invoiceNo *string, varianceResolution string, dueDate *time.Time, auditUser string) (*models.Invoice, error) {
+// from the received value by more than the configured tolerance. A blank
+// currency is the PO's currency (else base).
+func (p *Procurement) CreateInvoice(ctx context.Context, vendorID string, poID *string, amount float64, currency string, invoiceDate *time.Time, invoiceNo *string, varianceResolution string, dueDate *time.Time, tax InvoiceTax, auditUser string) (*models.Invoice, error) {
 	vendorID = strings.TrimSpace(vendorID)
 	if vendorID == "" {
 		return nil, fmt.Errorf("%w: vendorId is required", ErrInvalidArgument)
 	}
-	if currency == "" {
-		currency = "USD"
+	if err := validateInvoiceTax(amount, tax.VatAmount, tax.Quantity); err != nil {
+		return nil, err
+	}
+	if poID != nil && strings.TrimSpace(*poID) == "" {
+		poID = nil
 	}
 	status := "Pending Approval"
 	idate := invoiceDate
@@ -431,21 +477,26 @@ func (p *Procurement) CreateInvoice(ctx context.Context, vendorID string, poID *
 	}
 	defer tx.Rollback(ctx)
 
-	// Three-way match: derive match_status from the linked PO and goods receipt.
-	// No PO → "No PO"; PO with no posted GRN → "Pending GRN"; received and the
-	// amount agrees with the PO total → "Matched"; received but amounts differ
-	// → "Amount variance". Buyers clear variances downstream before payment.
-	matchStatus, grnID, err := p.deriveInvoiceMatchStatus(ctx, tx, poID, amount)
-	if err != nil {
-		return nil, err
+	if strings.TrimSpace(currency) == "" && poID != nil {
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(currency, '') FROM purchase_orders WHERE id::text = $1`, strings.TrimSpace(*poID)).
+			Scan(&currency); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
 	}
+	currency = currencyOrBase(currency)
 
 	var id string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO invoices (invoice_no, vendor_id, po_id, grn_id, amount, currency, status, match_status, invoice_date, variance_resolution, due_date)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-		invNo, vendorID, poID, grnID, amount, currency, status, matchStatus, idate, strings.TrimSpace(varianceResolution), dueDate,
+		INSERT INTO invoices (invoice_no, vendor_id, po_id, amount, currency, status, match_status, invoice_date, variance_resolution, due_date,
+		                      quantity, vat_amount, tax_code)
+		VALUES ($1,$2,$3,$4,$5,$6,'',$7,$8,$9,$10,$11,$12) RETURNING id`,
+		invNo, vendorID, poID, amount, currency, status, idate, strings.TrimSpace(varianceResolution), dueDate,
+		tax.Quantity, tax.VatAmount, strings.TrimSpace(tax.TaxCode),
 	).Scan(&id); err != nil {
+		return nil, err
+	}
+	m, err := p.rematchInvoice(ctx, tx, id)
+	if err != nil {
 		return nil, err
 	}
 	if auditUser == "" {
@@ -454,20 +505,12 @@ func (p *Procurement) CreateInvoice(ctx context.Context, vendorID string, poID *
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO audit_entries (username, action, target, detail)
 		VALUES ($1,$2,$3,$4)`,
-		auditUser, "create", id, fmt.Sprintf("vendor=%s amount=%.2f %s match=%s", vendorID, amount, currency, matchStatus),
+		auditUser, "create", id, fmt.Sprintf("vendor=%s amount=%.2f %s match=%s", vendorID, amount, currency, m.Status),
 	); err != nil {
 		return nil, err
 	}
-	out := models.Invoice{
-		ID: id, VendorID: vendorID, PoID: poID, GrnID: grnID, Amount: amount, Currency: currency,
-		Status: status, MatchStatus: matchStatus, InvoiceDate: idate.UTC().Format("2006-01-02"),
-		VarianceResolution: strings.TrimSpace(varianceResolution), DueDate: dayStr(dueDate),
-	}
-	if invoiceNo != nil && strings.TrimSpace(*invoiceNo) != "" {
-		s := strings.TrimSpace(*invoiceNo)
-		out.InvoiceNo = &s
-	}
-	if err := p.enqueueInvoiceReceived(ctx, tx, &out); err != nil {
+	out, err := scanInvoice(tx.QueryRow(ctx, `SELECT `+invoiceSelectCols+` FROM invoices WHERE id = $1`, id))
+	if err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -476,49 +519,24 @@ func (p *Procurement) CreateInvoice(ctx context.Context, vendorID string, poID *
 	return &out, nil
 }
 
-// deriveInvoiceMatchStatus runs the PO/GRN side of the three-way match for a new
-// invoice, inside the caller's transaction. Returns one of "No PO",
-// "Pending GRN", "Matched", or "Amount variance", plus the id of the posted GRN
-// it matched against (nil when there is no PO or no posted receipt yet).
-func (p *Procurement) deriveInvoiceMatchStatus(ctx context.Context, tx pgx.Tx, poID *string, amount float64) (string, *string, error) {
-	pid := ""
-	if poID != nil {
-		pid = strings.TrimSpace(*poID)
+func validateInvoiceTax(amount, vat float64, qty *float64) error {
+	if amount < 0 {
+		return fmt.Errorf("%w: amount cannot be negative", ErrInvalidArgument)
 	}
-	if pid == "" {
-		return "No PO", nil, nil
+	if vat < 0 || vat > amount {
+		return fmt.Errorf("%w: vatAmount must be between 0 and the invoice amount", ErrInvalidArgument)
 	}
-	var poTotal float64
-	err := tx.QueryRow(ctx, `SELECT total FROM purchase_orders WHERE id = $1`, pid).Scan(&poTotal)
-	if err == pgx.ErrNoRows {
-		return "No PO", nil, nil
+	if qty != nil && *qty < 0 {
+		return fmt.Errorf("%w: quantity cannot be negative", ErrInvalidArgument)
 	}
-	if err != nil {
-		return "", nil, err
-	}
-	var grnID *string
-	if err := tx.QueryRow(ctx, `
-		SELECT id FROM grns WHERE po_id = $1 AND lower(status) IN ('posted','received')
-		ORDER BY received_date DESC NULLS LAST, id DESC LIMIT 1`,
-		pid,
-	).Scan(&grnID); err != nil && err != pgx.ErrNoRows {
-		return "", nil, err
-	}
-	switch {
-	case grnID == nil:
-		return "Pending GRN", nil, nil
-	case math.Abs(amount-poTotal) <= 0.01:
-		return "Matched", grnID, nil
-	default:
-		return "Amount variance", grnID, nil
-	}
+	return nil
 }
 
-// ApproveInvoice clears an invoice for payment, but only once its three-way
-// match has resolved to "Matched" (PO + posted GRN + amount agreement). A
-// pending or variance match returns ErrConflict so the buyer resolves it first;
-// this is the gate that stops an unmatched invoice reaching finance. The status
-// is recomputed from live data inside the tx to avoid trusting a stale value.
+// ApproveInvoice clears an invoice for payment and sends it to finance
+// (procurement.invoice.received, decision D5). The three-way match is
+// recomputed from live data inside the tx: it must be "Matched", or an amount
+// variance below the received value with a recorded variance resolution.
+// Anything else returns ErrConflict, as does an invoice already approved.
 func (p *Procurement) ApproveInvoice(ctx context.Context, id, auditUser string) (*models.Invoice, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -530,91 +548,87 @@ func (p *Procurement) ApproveInvoice(ctx context.Context, id, auditUser string) 
 	}
 	defer tx.Rollback(ctx)
 
-	var poID *string
-	var amount float64
 	var status, varianceResolution string
-	err = tx.QueryRow(ctx, `SELECT po_id, amount, status, variance_resolution FROM invoices WHERE id = $1 FOR UPDATE`, id).
-		Scan(&poID, &amount, &status, &varianceResolution)
+	err = tx.QueryRow(ctx, `SELECT status, variance_resolution FROM invoices WHERE id::text = $1 FOR UPDATE`, id).
+		Scan(&status, &varianceResolution)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	if strings.EqualFold(strings.TrimSpace(status), "Paid") {
-		return nil, fmt.Errorf("%w: invoice %s is already paid", ErrConflict, id)
+	if invoiceBooked(status) {
+		return nil, fmt.Errorf("%w: invoice %s is already %s", ErrConflict, id, status)
+	}
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "rejected", "cancelled", "canceled", "void":
+		return nil, fmt.Errorf("%w: invoice %s is %s", ErrConflict, id, status)
 	}
 
-	// Variance gate: an invoice further from its PO than the tolerance needs a
-	// recorded explanation before anyone can clear it. Checked before the
-	// three-way match so the caller is told what to do (record a resolution)
-	// rather than only that the amounts disagree.
-	if poID != nil && strings.TrimSpace(*poID) != "" {
-		var poTotal float64
-		err := tx.QueryRow(ctx, `SELECT total FROM purchase_orders WHERE id = $1`, strings.TrimSpace(*poID)).Scan(&poTotal)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		if err == nil {
-			if err := invoiceVarianceGate(amount, poTotal, p.invoiceVariancePct, varianceResolution); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	match, grnID, err := p.deriveInvoiceMatchStatus(ctx, tx, poID, amount)
+	m, err := p.rematchInvoice(ctx, tx, id)
 	if err != nil {
 		return nil, err
 	}
-	if match != "Matched" {
-		return nil, fmt.Errorf("%w: invoice cannot be approved while three-way match is %q", ErrConflict, match)
-	}
-
-	if _, err := tx.Exec(ctx,
-		`UPDATE invoices SET status = 'Approved', match_status = $2, grn_id = COALESCE(grn_id, $3) WHERE id = $1`,
-		id, match, grnID,
-	); err != nil {
+	if err := p.approvalGate(m, varianceResolution); err != nil {
+		// The refreshed match is still worth keeping for the UI.
+		if cerr := tx.Commit(ctx); cerr != nil {
+			return nil, cerr
+		}
 		return nil, err
 	}
 	if auditUser == "" {
 		auditUser = "unknown"
 	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE invoices SET status = 'Approved', approved_at = NOW(), approved_by = $2 WHERE id::text = $1`, id, auditUser,
+	); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO audit_entries (username, action, target, detail)
 		VALUES ($1,$2,$3,$4)`,
-		auditUser, "approve", id, "invoice approved (three-way match cleared)",
+		auditUser, "approve", id, fmt.Sprintf("invoice approved (three-way match %s); sent to finance", m.Status),
 	); err != nil {
 		return nil, err
+	}
+	out, err := scanInvoice(tx.QueryRow(ctx, `SELECT `+invoiceSelectCols+` FROM invoices WHERE id::text = $1`, id))
+	if err != nil {
+		return nil, err
+	}
+	if err := p.enqueueInvoiceReceived(ctx, tx, &out); err != nil {
+		return nil, err
+	}
+	// Other open invoices on the PO now match against less.
+	if out.PoID != nil {
+		if err := p.refreshInvoiceMatchesForPO(ctx, tx, *out.PoID); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-
-	out, err := p.GetInvoice(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
+	return &out, nil
 }
 
-// invoiceVarianceGate refuses approval when the invoice differs from the PO
-// total by more than tolerancePct and no variance resolution has been
-// recorded. A PO total of zero has no meaningful percentage and is left to the
-// three-way match.
-func invoiceVarianceGate(amount, poTotal, tolerancePct float64, resolution string) error {
-	if poTotal == 0 {
+// invoiceVarianceGate refuses approval when the invoice differs from the
+// reference (the received, not yet invoiced value) by more than tolerancePct
+// and no variance resolution has been recorded. A zero reference has no
+// meaningful percentage and is left to the three-way match.
+func invoiceVarianceGate(amount, reference, tolerancePct float64, resolution string) error {
+	if reference == 0 {
 		return nil
 	}
-	pct := math.Abs(amount-poTotal) / math.Abs(poTotal) * 100
+	pct := math.Abs(amount-reference) / math.Abs(reference) * 100
 	if pct <= tolerancePct || strings.TrimSpace(resolution) != "" {
 		return nil
 	}
-	return fmt.Errorf("%w: invoice differs from purchase order by %.1f%% (tolerance %g%%); record a variance resolution before approving",
+	return fmt.Errorf("%w: invoice differs from the received value by %.1f%% (tolerance %g%%); record a variance resolution before approving",
 		ErrConflict, pct, tolerancePct)
 }
 
 // CreateContract inserts a vendor contract row and audit trail entry.
-func (p *Procurement) CreateContract(ctx context.Context, vendorID, title string, startDate, endDate *time.Time, value float64, currency, status string, committedVolume float64, auditUser string) (*models.Contract, error) {
+func (p *Procurement) CreateContract(ctx context.Context, vendorID, title string, startDate, endDate *time.Time, value float64, currency, status string, committedVolume float64, notes, auditUser string) (*models.Contract, error) {
+	notes = strings.TrimSpace(notes)
 	vendorID = strings.TrimSpace(vendorID)
 	title = strings.TrimSpace(title)
 	if vendorID == "" || title == "" {
@@ -636,9 +650,9 @@ func (p *Procurement) CreateContract(ctx context.Context, vendorID, title string
 
 	var id string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO contracts (doc_no, vendor_id, title, start_date, end_date, value, currency, status, committed_volume)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-		docNo, vendorID, title, startDate, endDate, value, currency, status, committedVolume,
+		INSERT INTO contracts (doc_no, vendor_id, title, start_date, end_date, value, currency, status, committed_volume, notes)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+		docNo, vendorID, title, startDate, endDate, value, currency, status, committedVolume, notes,
 	).Scan(&id); err != nil {
 		return nil, err
 	}
@@ -656,8 +670,9 @@ func (p *Procurement) CreateContract(ctx context.Context, vendorID, title string
 		return nil, err
 	}
 	out := models.Contract{
-		ID: id, VendorID: vendorID, Title: title, Value: value, Currency: currency, Status: status,
-		CommittedVolume: committedVolume,
+		DocNo: docNo,
+		ID:    id, VendorID: vendorID, Title: title, Value: value, Currency: currency, Status: status,
+		CommittedVolume: committedVolume, Notes: notes,
 	}
 	if startDate != nil {
 		out.StartDate = startDate.UTC().Format("2006-01-02")

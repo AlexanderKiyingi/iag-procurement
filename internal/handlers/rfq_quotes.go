@@ -5,9 +5,13 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+
+	"iag-procurement/backend/internal/middleware"
+	"iag-procurement/backend/internal/repo"
 )
 
-// listRfqQuotes returns the buyer-recorded quotes for an RFQ.
+// listRfqQuotes returns the quotes for an RFQ. On a sealed RFQ before its due
+// date the prices are null and sealedUntil is set.
 func (a *API) listRfqQuotes(c *gin.Context) {
 	if a.procurement == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
@@ -20,14 +24,45 @@ func (a *API) listRfqQuotes(c *gin.Context) {
 	c.JSON(http.StatusOK, rows)
 }
 
-type postRfqQuoteBody struct {
-	VendorID string  `json:"vendorId" binding:"required"`
-	Amount   float64 `json:"amount"`
-	Currency string  `json:"currency"`
-	Notes    string  `json:"notes"`
+// getRfq returns one RFQ with its lines.
+func (a *API) getRfq(c *gin.Context) {
+	if a.procurement == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
+		return
+	}
+	row, err := a.procurement.GetRfq(c.Request.Context(), strings.TrimSpace(c.Param("id")))
+	if mapProcurementErr(c, err) {
+		return
+	}
+	c.JSON(http.StatusOK, row)
 }
 
-// postRfqQuote records a vendor quote against an open RFQ.
+type quoteLineBody struct {
+	RfqLineID    string  `json:"rfqLineId"`
+	UnitPrice    float64 `json:"unitPrice"`
+	Qty          float64 `json:"qty"`
+	LeadTimeDays *int    `json:"leadTimeDays"`
+}
+
+func quoteLineInputs(in []quoteLineBody) []repo.QuoteLineInput {
+	out := make([]repo.QuoteLineInput, 0, len(in))
+	for _, l := range in {
+		out = append(out, repo.QuoteLineInput{RfqLineID: l.RfqLineID, UnitPrice: l.UnitPrice, Qty: l.Qty, LeadTimeDays: l.LeadTimeDays})
+	}
+	return out
+}
+
+type postRfqQuoteBody struct {
+	VendorID string `json:"vendorId" binding:"required"`
+	// Amount is read only for a legacy RFQ without lines; otherwise the
+	// amount is derived from the lines.
+	Amount   float64         `json:"amount"`
+	Currency string          `json:"currency"`
+	Notes    string          `json:"notes"`
+	Lines    []quoteLineBody `json:"lines"`
+}
+
+// postRfqQuote records a buyer-entered quote against an open RFQ.
 func (a *API) postRfqQuote(c *gin.Context) {
 	if a.procurement == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
@@ -38,15 +73,9 @@ func (a *API) postRfqQuote(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	row, err := a.procurement.CreateRfqQuote(
-		c.Request.Context(),
-		strings.TrimSpace(c.Param("id")),
-		strings.TrimSpace(body.VendorID),
-		body.Amount,
-		strings.TrimSpace(body.Currency),
-		body.Notes,
-		authActorEmail(c),
-	)
+	row, err := a.procurement.CreateRfqQuote(c.Request.Context(), strings.TrimSpace(c.Param("id")), repo.QuoteInput{
+		VendorID: body.VendorID, Currency: body.Currency, Notes: body.Notes, Amount: body.Amount, Lines: quoteLineInputs(body.Lines),
+	}, authActorEmail(c))
 	if mapProcurementErr(c, err) {
 		return
 	}
@@ -57,14 +86,30 @@ func (a *API) postRfqQuote(c *gin.Context) {
 	c.JSON(http.StatusCreated, row)
 }
 
-type awardRfqBody struct {
-	QuoteID      string `json:"quoteId"`
-	VendorID     string `json:"vendorId"`
-	BudgetID     string `json:"budgetId"`
-	ExpectedDate string `json:"expectedDate"`
+// getRfqEvaluation compares the quotes on an RFQ (409 while sealed).
+func (a *API) getRfqEvaluation(c *gin.Context) {
+	if a.procurement == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
+		return
+	}
+	row, err := a.procurement.EvaluateRfq(c.Request.Context(), strings.TrimSpace(c.Param("id")))
+	if mapProcurementErr(c, err) {
+		return
+	}
+	c.JSON(http.StatusOK, row)
 }
 
-// awardRfq awards a winning quote and creates the resulting draft PO.
+type awardRfqBody struct {
+	QuoteID       string `json:"quoteId"`
+	VendorID      string `json:"vendorId"`
+	Justification string `json:"justification"`
+	BudgetID      string `json:"budgetId"`
+	ExpectedDate  string `json:"expectedDate"`
+	// Optional; copied onto the PO the award raises.
+	poPaymentTermsFields
+}
+
+// awardRfq awards a winning quote and returns the purchase order it raised.
 func (a *API) awardRfq(c *gin.Context) {
 	if a.procurement == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
@@ -85,13 +130,89 @@ func (a *API) awardRfq(c *gin.Context) {
 		strings.TrimSpace(c.Param("id")),
 		strings.TrimSpace(body.QuoteID),
 		strings.TrimSpace(body.VendorID),
+		body.Justification,
 		strings.TrimSpace(body.BudgetID),
 		ex,
 		authActorEmail(c),
+		body.poPaymentTermsFields.toRepo(),
 	)
 	if mapProcurementErr(c, err) {
 		return
 	}
 	a.InvalidateSeedCache(c.Request.Context())
 	c.JSON(http.StatusCreated, po)
+}
+
+// portalVendor resolves the caller's linked vendor, answering 403/404 itself.
+func (a *API) portalVendor(c *gin.Context) (string, bool) {
+	if a.procurement == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "portal requires the database-backed store"})
+		return "", false
+	}
+	uid, ok := middleware.UserID(c)
+	if !ok {
+		c.JSON(http.StatusForbidden, gin.H{"error": "portal user not linked"})
+		return "", false
+	}
+	id, err := a.procurement.PortalVendorID(c.Request.Context(), uid.String())
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "vendor profile not linked"})
+		return "", false
+	}
+	return id, true
+}
+
+// PortalRfqs lists the RFQs the caller's vendor is invited to.
+func (a *API) PortalRfqs(c *gin.Context) {
+	vendorID, ok := a.portalVendor(c)
+	if !ok {
+		return
+	}
+	rows, err := a.procurement.ListPortalRfqs(c.Request.Context(), vendorID)
+	if mapProcurementErr(c, err) {
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": rows})
+}
+
+// PortalRfq returns one RFQ for an invited vendor (403 otherwise).
+func (a *API) PortalRfq(c *gin.Context) {
+	vendorID, ok := a.portalVendor(c)
+	if !ok {
+		return
+	}
+	row, err := a.procurement.GetPortalRfq(c.Request.Context(), vendorID, strings.TrimSpace(c.Param("id")))
+	if mapProcurementErr(c, err) {
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": row})
+}
+
+type portalQuoteBody struct {
+	Currency string          `json:"currency"`
+	Notes    string          `json:"notes"`
+	Amount   float64         `json:"amount"`
+	Lines    []quoteLineBody `json:"lines"`
+}
+
+// PortalPutQuote creates or replaces the vendor's own quote until the due
+// date (409 after; 403 when not invited).
+func (a *API) PortalPutQuote(c *gin.Context) {
+	vendorID, ok := a.portalVendor(c)
+	if !ok {
+		return
+	}
+	var body portalQuoteBody
+	if err := bindJSONCoerced(c, &body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	row, err := a.procurement.SubmitVendorQuote(c.Request.Context(), vendorID, strings.TrimSpace(c.Param("id")), repo.QuoteInput{
+		Currency: body.Currency, Notes: body.Notes, Amount: body.Amount, Lines: quoteLineInputs(body.Lines),
+	}, authActorEmail(c))
+	if mapProcurementErr(c, err) {
+		return
+	}
+	a.InvalidateSeedCache(c.Request.Context())
+	c.JSON(http.StatusOK, gin.H{"data": row})
 }
