@@ -105,6 +105,11 @@ func (a *API) Mount(r *gin.Engine) {
 		{
 			sec.GET("/auth/me", a.getMe)
 
+			// Failures the frontend saw (failed saves, writes this deployment
+			// has nowhere to put) go to the audit log rather than the screen.
+			// Any signed-in caller; the actor comes from the token.
+			sec.POST("/audit/client-events", a.postClientEvent)
+
 			// Attachments for procurement records. Bytes never pass through this
 			// service: create returns a presigned PUT and download returns a
 			// presigned GET, so the browser talks to the bucket directly.

@@ -186,6 +186,7 @@ Gateway: `/api/v1/procurement/health`, `/ready`, `/healthz`.
 | GET | `/contracts` | Contracts |
 | GET | `/payments` | Payments |
 | GET | `/audit` | Domain audit trail |
+| POST | `/audit/client-events` | Any signed-in user. Records a failure the frontend saw in the audit trail: `{action, target, detail}`, action one of `client.save_failed`, `client.load_failed`, `client.legacy_disabled`; actor from the token; target ≤ 200, detail ≤ 1000 bytes; the same event by the same user within 10 minutes is merged (`201 {recorded:true}` / `200 {recorded:false}`). Migration 050 indexes the lookup. |
 
 ### 5.4 Mutations
 
