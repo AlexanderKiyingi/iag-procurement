@@ -103,6 +103,15 @@ type Requisition struct {
 	// PlanItemID is the procurement plan item this request fulfils (migration
 	// 045); "" when it is unplanned.
 	PlanItemID string `json:"planItemId"`
+	// PMProjectID is the Project Management project the request is for, when
+	// it came from contract-management with one (migration 048).
+	PMProjectID string `json:"pmProjectId,omitempty"`
+	// ContractID / ContractNumber / ConvertedToContractAt: the
+	// contract-management contract this request was converted into. A
+	// converted request is bought against that contract, not ordered here.
+	ContractID            string `json:"contractId,omitempty"`
+	ContractNumber        string `json:"contractNumber,omitempty"`
+	ConvertedToContractAt string `json:"convertedToContractAt,omitempty"`
 	// Lines are the requisition's line items (migration 046), in order; empty
 	// when it asks for one estimated total.
 	Lines []RequisitionLine `json:"lines"`
