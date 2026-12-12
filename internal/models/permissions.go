@@ -54,5 +54,8 @@ func PermissionDescriptors() []PermissionDescriptor {
 		{Name: "procurement.view_own_invoice", Description: "View own invoices (vendor portal)"},
 		{Name: "procurement.view_own_rfq", Description: "View RFQs the vendor is invited to (vendor portal)"},
 		{Name: "procurement.submit_own_quote", Description: "Submit or replace the vendor's own quote (vendor portal)"},
+		{Name: "procurement.acknowledge_own_po", Description: "Accept or decline own purchase orders (vendor portal)"},
+		{Name: "procurement.submit_own_invoice", Description: "Submit invoices against own purchase orders (vendor portal)"},
+		{Name: "procurement.submit_own_delivery_note", Description: "Submit delivery notes against own purchase orders (vendor portal)"},
 	}
 }

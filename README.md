@@ -31,8 +31,15 @@ From the meta-repo: `docker compose -f deploy/docker-compose.yml up procurement`
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/portal/me` | Linked vendor profile + `party_id` |
-| GET | `/portal/purchase-orders` | Own POs only |
-| GET | `/portal/invoices` | Own invoices only |
+| GET | `/portal/purchase-orders` | Own POs, paged (`limit` ≤ 200, `offset`, `hasMore`), with lines, in-transit qty, amount invoiced and acknowledgement |
+| GET | `/portal/invoices` | Own invoices, paged, with `paymentStatus`, `balance`, `submittedVia` and the buyer's `reviewNote` |
+| POST | `/portal/purchase-orders/:id/acknowledge` | `{accept, note}`: accept, or decline with a reason (`acknowledge_own_po`) |
+| POST | `/portal/invoices` | Submit an invoice against an own order (`submit_own_invoice`) |
+| POST | `/portal/purchase-orders/:id/delivery-notes` | Record a shipment (`submit_own_delivery_note`) |
+| GET | `/portal/delivery-notes` | Own delivery notes (`?poId`), paged |
+| POST | `/portal/delivery-notes/:id/withdraw` | Withdraw a note not yet received |
+| POST/GET | `/portal/attachments`, `/portal/attachments/:id/url` | Files on own invoices, delivery notes and quotes (`ownerRef` = record id) |
+| PUT | `/portal/rfqs/:id/quote` | Own quote; a line may be `noBid: true` |
 
 Requires `platform_user_id` on the vendor row (set during supplier invite/onboarding).
 
@@ -67,6 +74,27 @@ Open encumbrances are resolved at period end via `POST /api/v1/admin/budgets/clo
 ### Requisition lines
 
 A requisition may list what it asks for: `lines: [{itemId?, description, qty, uom, estUnitPrice}]` on create and PATCH (`[]` clears, omitted leaves them). A catalogue item fills a blank description and unit. When any line carries an estimated price, the requisition's `total` is Σ qty × estUnitPrice, so the budget check and pre-commit see the lines' sum. After approval the lines are frozen like the total (`409`); sending them back unchanged is not an edit. Reads return `lines` (with `estTotal`). An RFQ raised from the requisition without lines of its own copies them.
+
+### Supplier self-service (migration 047)
+
+- **Acknowledgement.** A supplier accepts an approved order or declines it with a
+  reason. The answer is final (re-sending it is a no-op) and shows on the order
+  as `ackStatus` / `ackNote` / `ackAt`. A declined order can't be shipped or
+  invoiced through the portal.
+- **Supplier invoices.** Submitted against the supplier's own order in the
+  order's currency, with a new invoice number, and never past the order total
+  less open invoices. They wait as `Submitted by Supplier`: approve and PATCH
+  refuse them until a buyer calls `POST /invoices/:id/accept` (→ Pending
+  Approval, the normal three-way match and approval) or
+  `POST /invoices/:id/reject-submission` with a `reason` the supplier sees.
+  Finance still hears of an invoice only on approval.
+- **Delivery notes.** Lines must be items on the order, and per item no more
+  than ordered − received − already in transit. Storekeepers list them at
+  `GET /delivery-notes?poId=` and receive one with `POST /grns` +
+  `deliveryNoteId`. With no lines, the receipt takes the note's lines at the
+  order's prices. The note becomes Received; deleting the receipt reopens it.
+- **No-bid lines.** A quote line with `noBid: true` has no price and is left
+  out of the amount, evaluation and award. At least one line must be priced.
 
 ### Budget planning (advisory)
 

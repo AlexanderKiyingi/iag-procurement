@@ -182,8 +182,8 @@ func attachRequisitionAssignments(ctx context.Context, q querier, rs []*models.R
 	return rows.Err()
 }
 
-// attachPOPaymentTerms fills PaymentTerms / PaymentMethod on already-loaded
-// purchase orders with one query.
+// attachPOPaymentTerms fills PaymentTerms / PaymentMethod and the supplier's
+// acknowledgement (migration 047) on already-loaded purchase orders.
 func attachPOPaymentTerms(ctx context.Context, q querier, pos []*models.Po) error {
 	if len(pos) == 0 {
 		return nil
@@ -195,19 +195,24 @@ func attachPOPaymentTerms(ctx context.Context, q querier, pos []*models.Po) erro
 		byID[po.ID] = append(byID[po.ID], po)
 	}
 	rows, err := q.Query(ctx, `
-		SELECT id::text, COALESCE(payment_terms, ''), COALESCE(payment_method, '')
+		SELECT id::text, COALESCE(payment_terms, ''), COALESCE(payment_method, ''), ack_status, ack_note, ack_at
 		FROM purchase_orders WHERE id = ANY($1::text[]::uuid[])`, ids)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, terms, method string
-		if err := rows.Scan(&id, &terms, &method); err != nil {
+		var id, terms, method, ackStatus, ackNote string
+		var ackAt *time.Time
+		if err := rows.Scan(&id, &terms, &method, &ackStatus, &ackNote, &ackAt); err != nil {
 			return err
 		}
 		for _, po := range byID[id] {
 			po.PaymentTerms, po.PaymentMethod = terms, method
+			po.AckStatus, po.AckNote = ackStatus, ackNote
+			if ackAt != nil {
+				po.AckAt = ackAt.UTC().Format(time.RFC3339)
+			}
 		}
 	}
 	return rows.Err()

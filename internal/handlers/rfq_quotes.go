@@ -42,12 +42,13 @@ type quoteLineBody struct {
 	UnitPrice    float64 `json:"unitPrice"`
 	Qty          float64 `json:"qty"`
 	LeadTimeDays *int    `json:"leadTimeDays"`
+	NoBid        bool    `json:"noBid"`
 }
 
 func quoteLineInputs(in []quoteLineBody) []repo.QuoteLineInput {
 	out := make([]repo.QuoteLineInput, 0, len(in))
 	for _, l := range in {
-		out = append(out, repo.QuoteLineInput{RfqLineID: l.RfqLineID, UnitPrice: l.UnitPrice, Qty: l.Qty, LeadTimeDays: l.LeadTimeDays})
+		out = append(out, repo.QuoteLineInput{RfqLineID: l.RfqLineID, UnitPrice: l.UnitPrice, Qty: l.Qty, LeadTimeDays: l.LeadTimeDays, NoBid: l.NoBid})
 	}
 	return out
 }

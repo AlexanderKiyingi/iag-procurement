@@ -108,6 +108,9 @@ Procurement uses **Django-style `procurement.*` codenames**.
 | `procurement.add_*` / `change_*` / `delete_*` | Entity mutations (requisition, PO, vendor, …) |
 | `procurement.view_own_po` | Vendor portal purchase orders |
 | `procurement.view_own_invoice` | Vendor portal invoices |
+| `procurement.acknowledge_own_po` | Vendor portal: accept or decline own orders |
+| `procurement.submit_own_invoice` | Vendor portal: submit invoices on own orders |
+| `procurement.submit_own_delivery_note` | Vendor portal: delivery notes on own orders |
 | `procurement.view_inbox` | In-app notifications list |
 | `procurement.emit_notification` | Emit notification events |
 | `audit.view_api_log` | Admin audit log |
@@ -216,6 +219,16 @@ or `procurement.delete_*` codename.
 | GET | `/portal/me` | `procurement.view_own_po` or `procurement.view_own_invoice` |
 | GET | `/portal/purchase-orders` | `procurement.view_own_po` |
 | GET | `/portal/invoices` | `procurement.view_own_invoice` |
+| POST | `/portal/purchase-orders/:id/acknowledge` | `procurement.acknowledge_own_po` |
+| POST | `/portal/invoices` | `procurement.submit_own_invoice` |
+| POST | `/portal/purchase-orders/:id/delivery-notes` | `procurement.submit_own_delivery_note` |
+| GET | `/portal/delivery-notes` | `procurement.view_own_po` |
+| POST | `/portal/delivery-notes/:id/withdraw` | `procurement.submit_own_delivery_note` |
+| POST | `/portal/attachments` | any of `submit_own_invoice`, `submit_own_delivery_note`, `submit_own_quote` |
+| GET | `/portal/attachments`, `/portal/attachments/:id/url` | `view_own_po` or `view_own_invoice` |
+
+Staff side: `POST /invoices/:id/accept` and `POST /invoices/:id/reject-submission`
+(`procurement.change_invoice`), `GET /delivery-notes` (`procurement.view_seed`).
 
 Portal data is scoped by `vendors.platform_user_id` linked to the JWT `sub`.
 

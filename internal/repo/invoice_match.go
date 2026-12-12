@@ -39,7 +39,7 @@ const (
 const invoiceSelectCols = `id, COALESCE(invoice_no, ''), invoice_no, vendor_id, po_id, grn_id, amount, amount_paid, currency, status,
 	match_status, invoice_date, payment_date, payment_method, variance_resolution, due_date,
 	quantity, vat_amount, tax_code, received_value, invoiced_to_date, vendor_mismatch, currency_mismatch,
-	approved_at, approved_by`
+	approved_at, approved_by, submitted_via, supplier_note, review_note`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -52,7 +52,7 @@ func scanInvoice(r rowScanner) (models.Invoice, error) {
 	if err := r.Scan(&inv.ID, &inv.DocNo, &inv.InvoiceNo, &inv.VendorID, &inv.PoID, &inv.GrnID, &inv.Amount, &inv.AmountPaid,
 		&inv.Currency, &inv.Status, &inv.MatchStatus, &idate, &pdate, &inv.PaymentMethod, &inv.VarianceResolution, &ddate,
 		&inv.Quantity, &inv.VatAmount, &inv.TaxCode, &inv.ReceivedValue, &inv.InvoicedToDate, &inv.VendorMismatch, &inv.CurrencyMismatch,
-		&approvedAt, &inv.ApprovedBy); err != nil {
+		&approvedAt, &inv.ApprovedBy, &inv.SubmittedVia, &inv.SupplierNote, &inv.ReviewNote); err != nil {
 		return inv, err
 	}
 	inv.InvoiceDate = dayStr(idate)

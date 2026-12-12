@@ -149,6 +149,7 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/orders", a.listPOs)
 				data.GET("/grns", a.listGrns)
 				data.GET("/invoices", a.listInvoices)
+				data.GET("/delivery-notes", a.listDeliveryNotes)
 				data.GET("/contracts", a.listContracts)
 				data.GET("/payments", a.listPayments)
 				data.GET("/audit", a.listAudit)
@@ -221,6 +222,9 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.POST("/invoices", middleware.RequirePermission(rbac.AddInvoice), a.postInvoice)
 			mut.PATCH("/invoices/:id", middleware.RequirePermission(rbac.ChangeInvoice), a.patchInvoice)
 			mut.POST("/invoices/:id/approve", middleware.RequirePermission(rbac.ApproveInvoice), a.approveInvoice)
+			// A supplier's portal invoice waits for a buyer (migration 047).
+			mut.POST("/invoices/:id/accept", middleware.RequirePermission(rbac.ChangeInvoice), a.acceptSupplierInvoice)
+			mut.POST("/invoices/:id/reject-submission", middleware.RequirePermission(rbac.ChangeInvoice), a.rejectSupplierInvoice)
 			mut.DELETE("/invoices/:id", middleware.RequirePermission(rbac.DeleteInvoice), a.deleteInvoice)
 			mut.POST("/contracts", middleware.RequirePermission(rbac.AddContract), a.postContract)
 			mut.PATCH("/contracts/:id", middleware.RequirePermission(rbac.ChangeContract), a.patchContract)
@@ -244,6 +248,16 @@ func (a *API) Mount(r *gin.Engine) {
 			portal.GET("/rfqs", middleware.RequirePermission(rbac.ViewOwnRfq), a.PortalRfqs)
 			portal.GET("/rfqs/:id", middleware.RequirePermission(rbac.ViewOwnRfq), a.PortalRfq)
 			portal.PUT("/rfqs/:id/quote", middleware.RequirePermission(rbac.SubmitOwnQuote), a.PortalPutQuote)
+			// Supplier self-service (frontend plan D3, migration 047).
+			portal.POST("/purchase-orders/:id/acknowledge", middleware.RequirePermission(rbac.AcknowledgeOwnPO), a.PortalAcknowledgePO)
+			portal.POST("/invoices", middleware.RequirePermission(rbac.SubmitOwnInvoice), a.PortalSubmitInvoice)
+			portal.POST("/purchase-orders/:id/delivery-notes", middleware.RequirePermission(rbac.SubmitOwnDeliveryNote), a.PortalSubmitDeliveryNote)
+			portal.GET("/delivery-notes", middleware.RequirePermission(rbac.ViewOwnPO), a.PortalDeliveryNotes)
+			portal.POST("/delivery-notes/:id/withdraw", middleware.RequirePermission(rbac.SubmitOwnDeliveryNote), a.PortalWithdrawDeliveryNote)
+			// Attachments on the vendor's own invoices, delivery notes and quotes.
+			portal.POST("/attachments", middleware.RequireAnyPermission(rbac.SubmitOwnInvoice, rbac.SubmitOwnDeliveryNote, rbac.SubmitOwnQuote), a.PortalPostAttachment)
+			portal.GET("/attachments", middleware.RequireAnyPermission(rbac.ViewOwnPO, rbac.ViewOwnInvoice), a.PortalListAttachments)
+			portal.GET("/attachments/:id/url", middleware.RequireAnyPermission(rbac.ViewOwnPO, rbac.ViewOwnInvoice), a.PortalAttachmentURL)
 
 			al := sec.Group("")
 			al.Use(middleware.RequirePermission(rbac.ViewAPIAudit))
