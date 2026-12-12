@@ -178,7 +178,7 @@ func TestFinanceMirrorFlagsOvercommitment(t *testing.T) {
 	dept := uniqueDept()
 	entity := uuid.NewString()
 	code := "FIN:" + entity + ":" + monthOffset(0) + ":5000:" + dept
-	line := FinancePlanLine{Code: code, Period: monthOffset(0), Amount: 1000, Dept: dept, Account: "5000", EntityID: entity, Version: 1}
+	line := FinancePlanLine{Code: code, Period: monthOffset(0), Amount: money(1000), Dept: dept, Account: "5000", EntityID: entity, Version: 1}
 	b, err := p.UpsertBudgetFromFinance(ctx, line)
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +190,7 @@ func TestFinanceMirrorFlagsOvercommitment(t *testing.T) {
 	if _, _, err := p.ApproveRequisitionTier(ctx, r.ID, "boss@x", func(string) bool { return true }, ""); err != nil {
 		t.Fatal(err)
 	}
-	line.Amount, line.Version = 500, 2
+	line.Amount, line.Version = money(500), 2
 	if _, err := p.UpsertBudgetFromFinance(ctx, line); err != nil {
 		t.Fatal(err)
 	}

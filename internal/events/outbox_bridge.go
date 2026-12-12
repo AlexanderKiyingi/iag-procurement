@@ -3,11 +3,11 @@ package events
 import (
 	"context"
 	"encoding/json"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/segmentio/kafka-go"
+	"github.com/shopspring/decimal"
 
 	"iag-procurement/backend/internal/outbox"
 )
@@ -298,9 +298,9 @@ func BuildGovernanceRequisitionOutcome(eventType, requisitionRef, procurementReq
 // BuildBudgetOvercommitted flags an envelope whose allocation is now below its
 // reservations (pre-committed + committed + spent). Visibility only: nothing
 // already reserved is released.
-func BuildBudgetOvercommitted(s BudgetCommitmentSnapshot, shortfall float64) (key string, payload []byte, err error) {
+func BuildBudgetOvercommitted(s BudgetCommitmentSnapshot, shortfall decimal.Decimal) (key string, payload []byte, err error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	fmtAmt := func(v float64) string { return strconv.FormatFloat(v, 'f', 2, 64) }
+	fmtAmt := func(v decimal.Decimal) string { return v.StringFixed(2) }
 	data := map[string]any{
 		"budgetId":     s.BudgetID,
 		"code":         s.Code,
@@ -392,16 +392,19 @@ func BuildVendorUpserted(v VendorUpsert) (key string, payload []byte, err error)
 // procurement.budget.commitment_changed. AccountCode / EntityID are parsed from
 // FIN:… codes (” for legacy envelopes); CarriedIn is the period-close
 // carry-forward included in Allocated; Closed marks a closed period.
+//
+// Amounts are decimals scanned straight from the NUMERIC columns and rendered
+// with two decimals, the same wire format the float64 version produced.
 type BudgetCommitmentSnapshot struct {
 	BudgetID, Code, Period, Dept, AccountCode, EntityID  string
-	Allocated, PreCommitted, Committed, Spent, Remaining float64
-	CarriedIn                                            float64
+	Allocated, PreCommitted, Committed, Spent, Remaining decimal.Decimal
+	CarriedIn                                            decimal.Decimal
 	Closed                                               bool
 }
 
 func BuildBudgetCommitmentChanged(s BudgetCommitmentSnapshot) (key string, payload []byte, err error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	fmtAmt := func(v float64) string { return strconv.FormatFloat(v, 'f', 2, 64) }
+	fmtAmt := func(v decimal.Decimal) string { return v.StringFixed(2) }
 	budgetID := s.BudgetID
 	data := map[string]any{
 		"budgetId":     s.BudgetID,

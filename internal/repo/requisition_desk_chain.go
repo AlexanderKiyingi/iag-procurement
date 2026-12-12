@@ -626,7 +626,7 @@ func (p *Procurement) applyDeskTransition(
 		// pre-committed (and nothing was, so a rejection releases nothing).
 		if after.ChainKey != ChainMaterialStores {
 			if err := p.applyBudgetCommitment(
-				ctx, tx, requisitionID, outcome, budgetCommitted, preReleased, req.BudgetID, req.Total); err != nil {
+				ctx, tx, requisitionID, outcome, budgetCommitted, preReleased, req.BudgetID, money(req.Total)); err != nil {
 				return approvalchain.State{}, err
 			}
 		}
