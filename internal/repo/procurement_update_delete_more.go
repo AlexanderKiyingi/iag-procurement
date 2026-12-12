@@ -485,6 +485,9 @@ func (p *Procurement) UpdateContract(
 	if ed != nil {
 		out.EndDate = ed.UTC().Format("2006-01-02")
 	}
+	if err := attachContractLinks(ctx, tx, []*models.Contract{&out}); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}

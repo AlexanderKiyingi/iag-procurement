@@ -204,6 +204,22 @@ Gateway: `/api/v1/procurement/health`, `/ready`, `/healthz`.
 Each mutation requires the matching `procurement.add_*`, `procurement.change_*`,
 or `procurement.delete_*` codename.
 
+**Contract links (migration 049).** Procurement's supplier contracts and
+contract management's governed contracts stay separate registers, linked:
+
+| Method | Path | Permission | Body |
+|---|---|---|---|
+| PUT | `/contracts/:id/cm-link` | `procurement.change_contract` | `{cmContractId, cmContractNumber}` (empty clears) |
+| PUT | `/purchase-orders/:id/contract` | `procurement.change_purchase_order` | `{contractId, cmContractId}` (empty clears) |
+
+`POST /purchase-orders` also takes `contractId` / `cmContractId`. A `contractId`
+must be with the PO's supplier and in its currency (400 otherwise), and live
+(not Draft, Terminated, Expired or Cancelled) with the order date inside its
+term (409 otherwise). Contracts read with `cmContractId`, `cmContractNumber`,
+`poCount` and `orderedTotal` (orders against them, rejected/cancelled left
+out). POs read with `contractId` and `cmContractId`; the latter is the PO's
+own, else its supplier contract's.
+
 ### 5.5 Notifications
 
 | Method | Path | Permission |

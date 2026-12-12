@@ -196,6 +196,7 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.PUT("/admin/approval-tiers/:kind", middleware.RequirePermission(rbac.ManageApprovalChains), a.putApprovalTiers)
 			mut.POST("/purchase-orders", middleware.RequirePermission(rbac.AddPurchaseOrder), a.postPurchaseOrder)
 			mut.PATCH("/purchase-orders/:id", middleware.RequirePermission(rbac.ChangePurchaseOrder), a.patchPurchaseOrder)
+			mut.PUT("/purchase-orders/:id/contract", middleware.RequirePermission(rbac.ChangePurchaseOrder), a.putPOContract)
 			mut.POST("/purchase-orders/:id/approve", a.requireAnyPOApprovalPerm(), a.approvePurchaseOrder)
 			mut.POST("/purchase-orders/:id/reject", a.requireAnyPOApprovalPerm(), a.rejectPurchaseOrder)
 			mut.DELETE("/purchase-orders/:id", middleware.RequirePermission(rbac.DeletePurchaseOrder), a.deletePurchaseOrder)
@@ -228,6 +229,7 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.DELETE("/invoices/:id", middleware.RequirePermission(rbac.DeleteInvoice), a.deleteInvoice)
 			mut.POST("/contracts", middleware.RequirePermission(rbac.AddContract), a.postContract)
 			mut.PATCH("/contracts/:id", middleware.RequirePermission(rbac.ChangeContract), a.patchContract)
+			mut.PUT("/contracts/:id/cm-link", middleware.RequirePermission(rbac.ChangeContract), a.putContractCMLink)
 			mut.DELETE("/contracts/:id", middleware.RequirePermission(rbac.DeleteContract), a.deleteContract)
 
 			inbox := sec.Group("")

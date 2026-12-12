@@ -240,6 +240,11 @@ type Po struct {
 	// RequisitionID is the source requisition this PO fulfils. Stored since
 	// migration 013 but never returned until now.
 	RequisitionID string `json:"requisitionId,omitempty"`
+	// ContractID is the supplier contract the PO is ordered against;
+	// CMContractID the contract-management contract it falls under (its own,
+	// else its supplier contract's). Migration 049.
+	ContractID   string `json:"contractId"`
+	CMContractID string `json:"cmContractId"`
 	// BaseTotal is Total in the base currency, at the PO's frozen FX rate (or
 	// the current one when it was never stamped). Null when no rate is known.
 	BaseTotal *float64 `json:"baseTotal"`
@@ -352,6 +357,14 @@ type Contract struct {
 	CommittedVolume float64 `json:"committedVolume"`
 	// Notes (migration 041) is free text from the contract form.
 	Notes string `json:"notes"`
+	// CMContractID / CMContractNumber: the contract-management contract this
+	// supplier agreement sits under (migration 049), empty when none.
+	CMContractID     string `json:"cmContractId"`
+	CMContractNumber string `json:"cmContractNumber"`
+	// POCount / OrderedTotal: purchase orders raised against this contract
+	// (rejected and cancelled ones left out), totals in the contract currency.
+	POCount      int     `json:"poCount"`
+	OrderedTotal float64 `json:"orderedTotal"`
 }
 
 type Payment struct {

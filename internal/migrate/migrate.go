@@ -145,6 +145,7 @@ func migrationFiles() []string {
 		"046_requisition_lines.sql",
 		"047_supplier_self_service.sql",
 		"048_contract_links.sql",
+		"049_supplier_contract_links.sql",
 	}
 }
 
