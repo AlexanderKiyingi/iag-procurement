@@ -180,6 +180,16 @@ func (p *Procurement) UpdateRequisition(
 		}
 	}
 
+	// Priced lines set the total, so the lock below treats a line change
+	// like a total change.
+	lines := firstAssignment(assignment).Lines
+	if lines != nil {
+		if err := validateRequisitionLines(*lines); err != nil {
+			return nil, err
+		}
+		total = totalFromLines(lines, total)
+	}
+
 	// Absent = leave alone, present-and-nil = clear, present = set. A single
 	// nullable parameter cannot carry all three (leave-alone and clear both
 	// arrive as SQL NULL), so the clear travels as an explicit flag.
@@ -216,8 +226,18 @@ func (p *Procurement) UpdateRequisition(
 	moneyEdit := floatChanged(total, curTotal) || strChanged(currency, curCurrency) ||
 		strChanged(dept, curDept) || strChanged(budgetID, curBudget)
 	releaseOnClose := false
+	if lines != nil {
+		same, err := sameRequisitionLines(ctx, tx, id, *lines)
+		if err != nil {
+			return nil, err
+		}
+		if same {
+			lines = nil
+		}
+	}
 	if requisitionLocked(curStatus) {
-		if moneyEdit {
+		// Lines are what was approved, priced or not.
+		if moneyEdit || lines != nil {
 			return nil, ErrRequisitionLocked
 		}
 		if status != nil {
@@ -270,7 +290,9 @@ func (p *Procurement) UpdateRequisition(
 		return nil, ErrNotFound
 	}
 	// Work assignment (buyer / next action) is not an approval: no status gate.
-	if err := applyRequisitionAssignment(ctx, tx, id, firstAssignment(assignment)); err != nil {
+	applied := firstAssignment(assignment)
+	applied.Lines = lines
+	if err := applyRequisitionAssignment(ctx, tx, id, applied); err != nil {
 		return nil, err
 	}
 

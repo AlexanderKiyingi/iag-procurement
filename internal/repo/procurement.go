@@ -87,6 +87,12 @@ func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, reques
 	if status == "" {
 		status = "Pending Approval"
 	}
+	if a := firstAssignment(assignment); a.Lines != nil {
+		if err := validateRequisitionLines(*a.Lines); err != nil {
+			return nil, err
+		}
+		total = *totalFromLines(a.Lines, &total)
+	}
 	docNo := newDocNo("PR-2026")
 	now := time.Now().UTC()
 	createdDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)

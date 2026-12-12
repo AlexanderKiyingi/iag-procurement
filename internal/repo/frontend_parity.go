@@ -29,10 +29,15 @@ type RequisitionAssignment struct {
 	// fulfils (migration 045); "" unlinks. The item must be on the
 	// requisition's own budget.
 	PlanItemID *string
+	// Lines replaces the requisition's line items (migration 046); an empty
+	// slice clears them, nil leaves them alone. Priced lines set the total.
+	// They travel with the assignment because both are optional extras on
+	// the same create and PATCH bodies, written in the same transaction.
+	Lines *[]RequisitionLineInput
 }
 
 func (a RequisitionAssignment) isZero() bool {
-	return a.Buyer == nil && a.NextAction == nil && a.NextActionDue == nil && a.PlanItemID == nil
+	return a.Buyer == nil && a.NextAction == nil && a.NextActionDue == nil && a.PlanItemID == nil && a.Lines == nil
 }
 
 // POPaymentTerms is a partial update of a purchase order's payment terms. Nil
@@ -87,10 +92,18 @@ func applyRequisitionAssignment(ctx context.Context, tx pgx.Tx, id string, a Req
 			next_action_due = CASE WHEN $6::bool THEN $7::date ELSE next_action_due END
 		WHERE id = $1`,
 		id, setBuyer, buyer, setNext, next, setDue, due)
-	if err != nil || a.PlanItemID == nil {
+	if err != nil {
 		return err
 	}
-	return applyRequisitionPlanItem(ctx, tx, id, strings.TrimSpace(*a.PlanItemID))
+	if a.PlanItemID != nil {
+		if err := applyRequisitionPlanItem(ctx, tx, id, strings.TrimSpace(*a.PlanItemID)); err != nil {
+			return err
+		}
+	}
+	if a.Lines != nil {
+		return replaceRequisitionLines(ctx, tx, id, *a.Lines)
+	}
+	return nil
 }
 
 // applyRequisitionPlanItem sets or clears the plan link. A plan item on
@@ -134,11 +147,14 @@ func applyPOPaymentTerms(ctx context.Context, tx pgx.Tx, id string, t POPaymentT
 	return err
 }
 
-// attachRequisitionAssignments fills Buyer / NextAction / NextActionDue on
-// already-loaded requisitions with one query.
+// attachRequisitionAssignments fills Buyer / NextAction / NextActionDue /
+// PlanItemID and the line items on already-loaded requisitions.
 func attachRequisitionAssignments(ctx context.Context, q querier, rs []*models.Requisition) error {
 	if len(rs) == 0 {
 		return nil
+	}
+	if err := attachRequisitionLines(ctx, q, rs); err != nil {
+		return err
 	}
 	ids := make([]string, 0, len(rs))
 	byID := make(map[string][]*models.Requisition, len(rs))

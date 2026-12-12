@@ -142,6 +142,7 @@ func migrationFiles() []string {
 		"043_budget_alert_emails.sql",
 		"044_frontend_parity_fields.sql",
 		"045_budget_planning.sql",
+		"046_requisition_lines.sql",
 	}
 }
 

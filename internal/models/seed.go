@@ -58,6 +58,19 @@ type Budget struct {
 	PeriodClosedAt string  `json:"periodClosedAt,omitempty"`
 }
 
+// RequisitionLine is one line a requisition asks for (migration 046).
+// EstTotal is Qty × EstUnitPrice.
+type RequisitionLine struct {
+	ID           string  `json:"id"`
+	LineNo       int     `json:"lineNo"`
+	ItemID       string  `json:"itemId"`
+	Description  string  `json:"description"`
+	Qty          float64 `json:"qty"`
+	UOM          string  `json:"uom"`
+	EstUnitPrice float64 `json:"estUnitPrice"`
+	EstTotal     float64 `json:"estTotal"`
+}
+
 type Requisition struct {
 	ID string `json:"id"`
 	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
@@ -90,6 +103,9 @@ type Requisition struct {
 	// PlanItemID is the procurement plan item this request fulfils (migration
 	// 045); "" when it is unplanned.
 	PlanItemID string `json:"planItemId"`
+	// Lines are the requisition's line items (migration 046), in order; empty
+	// when it asks for one estimated total.
+	Lines []RequisitionLine `json:"lines"`
 	// OriginSystem and OriginRef name the request this requisition was raised
 	// from in another service — fleet, operations, project manager — and its
 	// reference there (migration 016). Stored by every intake consumer, never
