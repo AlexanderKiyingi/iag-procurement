@@ -139,6 +139,7 @@ func migrationFiles() []string {
 		// list in merge order: versions are positional, so a database that has
 		// applied 044 as version 38 must not see 038 inserted ahead of it.
 		"044_frontend_parity_fields.sql",
+		"045_budget_planning.sql",
 	}
 }
 

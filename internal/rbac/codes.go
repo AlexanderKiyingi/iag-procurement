@@ -35,15 +35,21 @@ const (
 	ChangeBudget         = "procurement.change_budget"
 	DeleteBudget         = "procurement.delete_budget"
 	ManageBudgetPeriod   = "procurement.manage_budget_period"
-	AddRfq               = "procurement.add_rfq"
-	ChangeRfq            = "procurement.change_rfq"
-	DeleteRfq            = "procurement.delete_rfq"
-	AddGrn               = "procurement.add_grn"
-	ChangeGrn            = "procurement.change_grn"
-	DeleteGrn            = "procurement.delete_grn"
-	AddInvoice           = "procurement.add_invoice"
-	ChangeInvoice        = "procurement.change_invoice"
-	DeleteInvoice        = "procurement.delete_invoice"
+	// ViewPlans and ChangePlans gate the budget planning pages (migration
+	// 045): objectives, weekly activities, budget work lines, procurement plan
+	// items and quarterly caps. Which allocations a holder may see or edit is
+	// further scoped by department inside the handlers.
+	ViewPlans     = "procurement.view_plans"
+	ChangePlans   = "procurement.change_plans"
+	AddRfq        = "procurement.add_rfq"
+	ChangeRfq     = "procurement.change_rfq"
+	DeleteRfq     = "procurement.delete_rfq"
+	AddGrn        = "procurement.add_grn"
+	ChangeGrn     = "procurement.change_grn"
+	DeleteGrn     = "procurement.delete_grn"
+	AddInvoice    = "procurement.add_invoice"
+	ChangeInvoice = "procurement.change_invoice"
+	DeleteInvoice = "procurement.delete_invoice"
 	// ApproveInvoice gates POST /invoices/:id/approve, which enforces a cleared
 	// three-way match before an invoice can be sent to finance for payment.
 	ApproveInvoice   = "procurement.approve_invoice"

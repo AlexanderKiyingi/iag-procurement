@@ -50,6 +50,25 @@ Requires `platform_user_id` on the vendor row (set during supplier invite/onboar
 
 Open encumbrances are resolved at period end via `POST /api/v1/admin/budgets/close-period` (perm `procurement.manage_budget_period`) with `{policy: "lapse"|"carry", period?, budgetId?}` — `lapse` releases `pre_committed`+`committed` back to `remaining`; `carry` keeps them on the closed envelope and **adds** its unreserved headroom to the next period's envelope as `carried_in` (finance plan updates then set `allocated = plan + carried_in`, so neither overwrites the other). Both emit `procurement.budget.commitment_changed` for every envelope touched. Closed envelopes accept no new reservations. The same runs automatically as a daily job when `PROCUREMENT_PERIOD_CLOSE_ENABLED=true` (closing budgets past `period_end`).
 
+### Budget planning (advisory)
+
+Each budget allocation carries a plan in three parts: **objectives** with **weekly activities** (annual work plan), **budget work lines** with twelve monthly quantities × unit cost (budget work plan), and **procurement plan items** per quarter (procurement plan). Optional advisory quarterly caps may total at most the allocation. Planning never reserves or moves budget money; the accrual rules above are unchanged.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/plans/budgets` | Open allocations the caller may see, each with `canEdit` |
+| GET | `/budgets/:id/plan` | `{plan: {budget, objectives, activities, workLines, items, quarters}, canEdit}` |
+| POST | `/budgets/:id/plan/{objectives\|activities\|work-lines\|items}` | Add an entry → `201 {id}` |
+| PUT | `/budgets/:id/plan/{kind}/:entryId` | Replace an entry (whole form) |
+| DELETE | `/budgets/:id/plan/{kind}/:entryId` | Remove an entry; `409` while others depend on it |
+| PUT | `/budgets/:id/plan/quarter-caps` | `{caps: [q1, q2, q3, q4]}`; `{caps: null}` clears |
+
+Rules: an activity's week starts on a Monday in the allocation's year; a `Delayed` activity needs a recovery date; a plan item sits in its activity's quarter, and an activity cannot change quarter while plan items sit in it. A closed allocation's plan is read-only (`409`). Every change is written to the audit trail against the allocation.
+
+Access: reads need `procurement.view_plans` or `procurement.view_seed`, writes `procurement.change_plans` or `procurement.change_budget`. Then by department: procurement staff (`procurement-*` groups, `change_budget`, superuser) edit every department; Finance (`finance-*` groups, `finance.approve_budgets`) reads every department; department heads (`hr-manager`, `production-manager`, `maintenance-supervisor`, `qc-lab-manager`) read and edit their own department only. Another department's allocation answers `404`.
+
+A requisition links to a plan item with `planItemId` on create/PATCH (`""` unlinks); the item must be on the requisition's own budget. Linking is optional; `GET /reports/summary` counts `kpis.plannedRequisitions` and `kpis.unplannedRequisitions`.
+
 ### RFQ → quote → award
 
 | Method | Path | Description |

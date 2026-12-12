@@ -13,11 +13,13 @@ type requisitionAssignmentFields struct {
 	Buyer         *string `json:"buyer"`
 	NextAction    *string `json:"nextAction"`
 	NextActionDue *string `json:"nextActionDue"` // YYYY-MM-DD; "" clears
+	// PlanItemID links the procurement plan item (migration 045); "" unlinks.
+	PlanItemID *string `json:"planItemId"`
 }
 
 // toRepo validates nextActionDue and maps the fields to a repo update.
 func (f requisitionAssignmentFields) toRepo() (repo.RequisitionAssignment, error) {
-	out := repo.RequisitionAssignment{Buyer: f.Buyer, NextAction: f.NextAction}
+	out := repo.RequisitionAssignment{Buyer: f.Buyer, NextAction: f.NextAction, PlanItemID: f.PlanItemID}
 	if f.NextActionDue != nil {
 		due, err := parseOptionalDay("2006-01-02", *f.NextActionDue)
 		if err != nil {

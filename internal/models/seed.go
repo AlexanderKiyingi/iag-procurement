@@ -84,6 +84,9 @@ type Requisition struct {
 	Buyer         string `json:"buyer"`
 	NextAction    string `json:"nextAction"`
 	NextActionDue string `json:"nextActionDue"`
+	// PlanItemID is the procurement plan item this request fulfils (migration
+	// 045); "" when it is unplanned.
+	PlanItemID string `json:"planItemId"`
 	// OriginSystem and OriginRef name the request this requisition was raised
 	// from in another service — fleet, operations, project manager — and its
 	// reference there (migration 016). Stored by every intake consumer, never
