@@ -191,6 +191,9 @@ type RfqQuoteLine struct {
 	UnitPrice    *float64 `json:"unitPrice"`
 	Qty          float64  `json:"qty"`
 	LeadTimeDays *int     `json:"leadTimeDays,omitempty"`
+	// NoBid marks a line the supplier declined (migration 047): no price,
+	// qty 0, left out of the amount, evaluation and award.
+	NoBid bool `json:"noBid,omitempty"`
 }
 
 type PoLine struct {
@@ -217,7 +220,13 @@ type Po struct {
 	Items         []PoLine `json:"items"`
 	// Agreed payment terms and method (migration 044), set on PATCH or carried
 	// from the RFQ award. "" = unset.
-	PaymentTerms  string `json:"paymentTerms"`
+	PaymentTerms string `json:"paymentTerms"`
+	// Migration 047: the supplier's answer to the order through the portal.
+	// AckStatus is "" (no answer yet), "Accepted" or "Declined"; AckNote is
+	// the reason given; AckAt is RFC 3339.
+	AckStatus     string `json:"ackStatus"`
+	AckNote       string `json:"ackNote"`
+	AckAt         string `json:"ackAt"`
 	PaymentMethod string `json:"paymentMethod"`
 	// RequisitionID is the source requisition this PO fulfils. Stored since
 	// migration 013 but never returned until now.
@@ -309,6 +318,12 @@ type Invoice struct {
 	CurrencyMismatch bool    `json:"currencyMismatch"`
 	ApprovedAt       string  `json:"approvedAt,omitempty"`
 	ApprovedBy       string  `json:"approvedBy,omitempty"`
+	// Migration 047. SubmittedVia is "portal" for an invoice the supplier
+	// submitted (status "Submitted by Supplier" until a buyer accepts or
+	// rejects it), else "buyer". ReviewNote is the buyer's reason on reject.
+	SubmittedVia string `json:"submittedVia"`
+	SupplierNote string `json:"supplierNote"`
+	ReviewNote   string `json:"reviewNote"`
 }
 
 type Contract struct {
@@ -367,4 +382,33 @@ type SeedData struct {
 	Contracts    []Contract    `json:"contracts"`
 	Payments     []Payment     `json:"payments"`
 	Audit        []AuditEntry  `json:"audit"`
+}
+
+// DeliveryNote is what a supplier says it shipped against an order (migration
+// 047). Status: Submitted, Received (a goods receipt was raised from it, GrnID)
+// or Withdrawn.
+type DeliveryNote struct {
+	ID          string             `json:"id"`
+	DocNo       string             `json:"docNo"`
+	VendorID    string             `json:"vendorId"`
+	VendorName  string             `json:"vendorName"`
+	PoID        string             `json:"poId"`
+	PoDocNo     string             `json:"poDocNo"`
+	SupplierRef string             `json:"supplierRef"`
+	ShipDate    string             `json:"shipDate"`
+	Carrier     string             `json:"carrier"`
+	Tracking    string             `json:"tracking"`
+	Notes       string             `json:"notes"`
+	Status      string             `json:"status"`
+	GrnID       *string            `json:"grnId"`
+	CreatedAt   string             `json:"createdAt"`
+	Lines       []DeliveryNoteLine `json:"lines"`
+}
+
+// DeliveryNoteLine is one shipped item.
+type DeliveryNoteLine struct {
+	LineNo   int     `json:"lineNo"`
+	ItemID   string  `json:"itemId"`
+	ItemName string  `json:"itemName"`
+	Qty      float64 `json:"qty"`
 }

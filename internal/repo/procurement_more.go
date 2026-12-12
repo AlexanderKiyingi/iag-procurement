@@ -295,7 +295,11 @@ func (p *Procurement) CreateRfq(ctx context.Context, in RfqInput, auditUser stri
 // qualityCritical, qcStatus, warehouse and notes are the receiving-form fields
 // of migration 032. A quality-critical receipt is refused in Posted status
 // until qcStatus is Released — see grnQCGate.
-func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *string, receivedBy, status string, receivedDate *time.Time, lines []models.GrnLine, qualityCritical bool, qcStatus, warehouse, notes string, auditUser string) (*models.Grn, error) {
+func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *string, receivedBy, status string, receivedDate *time.Time, lines []models.GrnLine, qualityCritical bool, qcStatus, warehouse, notes string, auditUser string, extras ...GrnExtras) (*models.Grn, error) {
+	var extra GrnExtras
+	if len(extras) > 0 {
+		extra = extras[0]
+	}
 	vendorID = strings.TrimSpace(vendorID)
 	if vendorID == "" {
 		return nil, fmt.Errorf("%w: vendorId is required", ErrInvalidArgument)
@@ -333,6 +337,13 @@ func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *stri
 		}
 	}
 
+	if strings.TrimSpace(extra.DeliveryNoteID) != "" && len(lines) == 0 && poID != nil {
+		// Receiving a delivery note as shipped: its lines at the order's prices.
+		if lines, err = deliveryNoteGrnLines(ctx, tx, extra.DeliveryNoteID, *poID); err != nil {
+			return nil, err
+		}
+	}
+
 	var id string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO grns (doc_no, po_id, vendor_id, received_date, received_by, status, quality_critical, qc_status, warehouse, notes)
@@ -351,12 +362,18 @@ func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *stri
 			return nil, err
 		}
 	}
+	if err := receiveDeliveryNote(ctx, tx, extra.DeliveryNoteID, id, vendorID, poID); err != nil {
+		return nil, err
+	}
 	if auditUser == "" {
 		auditUser = "unknown"
 	}
 	detail := fmt.Sprintf("vendor=%s", vendorID)
 	if poID != nil && *poID != "" {
 		detail += fmt.Sprintf(" po=%s", *poID)
+	}
+	if extra.DeliveryNoteID != "" {
+		detail += " deliveryNote=" + strings.TrimSpace(extra.DeliveryNoteID)
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO audit_entries (username, action, target, detail)
@@ -563,6 +580,8 @@ func (p *Procurement) ApproveInvoice(ctx context.Context, id, auditUser string) 
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "rejected", "cancelled", "canceled", "void":
 		return nil, fmt.Errorf("%w: invoice %s is %s", ErrConflict, id, status)
+	case strings.ToLower(SupplierSubmittedStatus):
+		return nil, fmt.Errorf("%w: accept the supplier's invoice before approving it", ErrConflict)
 	}
 
 	m, err := p.rematchInvoice(ctx, tx, id)

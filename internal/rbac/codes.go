@@ -72,4 +72,8 @@ const (
 	// Supplier portal tender (decision D6): invited RFQs and own quotes.
 	ViewOwnRfq     = "procurement.view_own_rfq"
 	SubmitOwnQuote = "procurement.submit_own_quote"
+	// Supplier self-service (frontend plan D3, migration 047).
+	AcknowledgeOwnPO      = "procurement.acknowledge_own_po"
+	SubmitOwnInvoice      = "procurement.submit_own_invoice"
+	SubmitOwnDeliveryNote = "procurement.submit_own_delivery_note"
 )

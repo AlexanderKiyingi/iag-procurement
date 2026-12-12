@@ -561,6 +561,8 @@ func (p *Procurement) UpdateInvoice(
 			return nil, fmt.Errorf("%w: use POST /invoices/:id/approve", ErrInvalidArgument)
 		case "paid", "part paid", "partially paid":
 			return nil, fmt.Errorf("%w: payment status comes from finance", ErrInvalidArgument)
+		case strings.ToLower(SupplierSubmittedStatus):
+			return nil, fmt.Errorf("%w: only the supplier portal submits invoices in that status", ErrInvalidArgument)
 		}
 	}
 	if currency != nil {
@@ -627,6 +629,10 @@ func (p *Procurement) UpdateInvoice(
 	}
 	if invoiceBooked(curStatus) {
 		return nil, fmt.Errorf("%w: invoice is %s and booked in finance; correct it with a credit or debit note", ErrConflict, curStatus)
+	}
+	// The supplier's own document: accept it (then edit) or reject it.
+	if strings.EqualFold(strings.TrimSpace(curStatus), SupplierSubmittedStatus) {
+		return nil, fmt.Errorf("%w: accept or reject the supplier's invoice before changing it", ErrConflict)
 	}
 	nextAmount, nextVat, nextQty := curAmount, curVat, curQty
 	if amount != nil {
@@ -1393,6 +1399,10 @@ func (p *Procurement) DeleteGrn(ctx context.Context, id string, auditUser string
 		return err
 	}
 
+	// A delivery note received into this receipt is open again.
+	if _, err := tx.Exec(ctx, `UPDATE delivery_notes SET status = 'Submitted', grn_id = NULL WHERE grn_id = $1`, id); err != nil {
+		return err
+	}
 	ct, err := tx.Exec(ctx, `DELETE FROM grns WHERE id = $1`, id)
 	if err != nil {
 		return err
