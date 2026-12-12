@@ -41,6 +41,62 @@ type postPurchaseOrderBody struct {
 	ExpectedDate  string          `json:"expectedDate"`
 	RequisitionID string          `json:"requisitionId"` // optional: source requisition for traceability
 	Items         []models.PoLine `json:"items" binding:"required,min=1"`
+	// ContractID (optional) is the supplier contract the order is placed
+	// against: same supplier and currency, live, inside its term.
+	// CMContractID (optional) names a contract-management contract directly.
+	ContractID   string `json:"contractId"`
+	CMContractID string `json:"cmContractId"`
+}
+
+type poContractBody struct {
+	ContractID   string `json:"contractId"`
+	CMContractID string `json:"cmContractId"`
+}
+
+type contractCMLinkBody struct {
+	CMContractID     string `json:"cmContractId"`
+	CMContractNumber string `json:"cmContractNumber"`
+}
+
+// putPOContract sets (or clears, with empty fields) what an order is placed
+// against.
+func (a *API) putPOContract(c *gin.Context) {
+	if a.procurement == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
+		return
+	}
+	var body poContractBody
+	if err := bindJSONCoerced(c, &body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	po, err := a.procurement.LinkPOContract(c.Request.Context(), c.Param("id"),
+		repo.POContractLink{ContractID: body.ContractID, CMContractID: body.CMContractID}, authActorEmail(c))
+	if mapProcurementErr(c, err) {
+		return
+	}
+	a.InvalidateSeedCache(c.Request.Context())
+	c.JSON(http.StatusOK, po)
+}
+
+// putContractCMLink records the contract-management contract a supplier
+// contract sits under (empty fields clear it).
+func (a *API) putContractCMLink(c *gin.Context) {
+	if a.procurement == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
+		return
+	}
+	var body contractCMLinkBody
+	if err := bindJSONCoerced(c, &body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	ct, err := a.procurement.SetContractCMLink(c.Request.Context(), c.Param("id"), body.CMContractID, body.CMContractNumber, authActorEmail(c))
+	if mapProcurementErr(c, err) {
+		return
+	}
+	a.InvalidateSeedCache(c.Request.Context())
+	c.JSON(http.StatusOK, ct)
 }
 
 // requisitionCtx is the request context, marked when the caller may charge a
@@ -253,6 +309,7 @@ func (a *API) postPurchaseOrder(c *gin.Context) {
 		ex,
 		body.Items,
 		authActorEmail(c),
+		repo.POContractLink{ContractID: body.ContractID, CMContractID: body.CMContractID},
 	)
 	if err != nil && strings.Contains(err.Error(), "at least one line") {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -267,4 +324,19 @@ func (a *API) postPurchaseOrder(c *gin.Context) {
 	}
 	a.InvalidateSeedCache(c.Request.Context())
 	c.JSON(http.StatusCreated, row)
+}
+
+// republishVendors re-sends the supplier master on the event bus (see
+// repo.RepublishVendors), e.g. once after contract-management starts
+// mirroring it.
+func (a *API) republishVendors(c *gin.Context) {
+	if a.procurement == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
+		return
+	}
+	n, err := a.procurement.RepublishVendors(c.Request.Context())
+	if mapProcurementErr(c, err) {
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"queued": n})
 }

@@ -200,20 +200,23 @@ func attachPOPaymentTerms(ctx context.Context, q querier, pos []*models.Po) erro
 		byID[po.ID] = append(byID[po.ID], po)
 	}
 	rows, err := q.Query(ctx, `
-		SELECT id::text, COALESCE(payment_terms, ''), COALESCE(payment_method, ''), ack_status, ack_note, ack_at
-		FROM purchase_orders WHERE id = ANY($1::text[]::uuid[])`, ids)
+		SELECT po.id::text, COALESCE(po.payment_terms, ''), COALESCE(po.payment_method, ''), po.ack_status, po.ack_note, po.ack_at,
+		       COALESCE(po.contract_id::text, ''), COALESCE(NULLIF(po.cm_contract_id, ''), c.cm_contract_id, '')
+		FROM purchase_orders po LEFT JOIN contracts c ON c.id = po.contract_id
+		WHERE po.id = ANY($1::text[]::uuid[])`, ids)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, terms, method, ackStatus, ackNote string
+		var id, terms, method, ackStatus, ackNote, contractID, cmContractID string
 		var ackAt *time.Time
-		if err := rows.Scan(&id, &terms, &method, &ackStatus, &ackNote, &ackAt); err != nil {
+		if err := rows.Scan(&id, &terms, &method, &ackStatus, &ackNote, &ackAt, &contractID, &cmContractID); err != nil {
 			return err
 		}
 		for _, po := range byID[id] {
 			po.PaymentTerms, po.PaymentMethod = terms, method
+			po.ContractID, po.CMContractID = contractID, cmContractID
 			po.AckStatus, po.AckNote = ackStatus, ackNote
 			if ackAt != nil {
 				po.AckAt = ackAt.UTC().Format(time.RFC3339)

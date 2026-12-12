@@ -366,6 +366,9 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 	if err := attachPOPaymentTerms(ctx, s.pool, poPtrs(out.Pos)); err != nil {
 		return nil, fmt.Errorf("po payment terms: %w", err)
 	}
+	if err := attachContractLinks(ctx, s.pool, contractPtrs(out.Contracts)); err != nil {
+		return nil, fmt.Errorf("contract links: %w", err)
+	}
 
 	return out, nil
 }

@@ -162,7 +162,7 @@ func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, reques
 }
 
 // CreatePurchaseOrder inserts a PO, line items, vendor open_po bump, and audit row.
-func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, currency, budgetID, requisitionID string, expectedDate *time.Time, lines []models.PoLine, auditUser string) (*models.Po, error) {
+func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, currency, budgetID, requisitionID string, expectedDate *time.Time, lines []models.PoLine, auditUser string, extras ...POContractLink) (*models.Po, error) {
 	if len(lines) == 0 {
 		return nil, fmt.Errorf("at least one line item is required")
 	}
@@ -202,6 +202,12 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 		docNo, vendorID, title, total, currency, status, createdDay, expectedDate, budgetID, strings.TrimSpace(requisitionID), auditUser,
 	).Scan(&id); err != nil {
 		return nil, err
+	}
+
+	if len(extras) > 0 {
+		if err := setPOContract(ctx, tx, id, vendorID, currency, createdDay, extras[0]); err != nil {
+			return nil, err
+		}
 	}
 
 	// Link the PO back to its source requisition and advance the requisition

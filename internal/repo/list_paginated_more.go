@@ -218,7 +218,14 @@ func (p *Procurement) ListContracts(ctx context.Context, limit, offset int, q st
 		ct.EndDate = dayStr(ed)
 		out = append(out, ct)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := attachContractLinks(ctx, p.pool, contractPtrs(out)); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ListPayments returns a filtered, paged slice of payments (q matches id,
