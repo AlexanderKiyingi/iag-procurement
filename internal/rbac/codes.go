@@ -22,19 +22,27 @@ const (
 	// from what amount each engages. Changing it re-routes every future
 	// approval, so it is deliberately separate from approving anything.
 	ManageApprovalChains = "procurement.manage_approval_chains"
-	AddPurchaseOrder     = "procurement.add_purchase_order"
-	ChangePurchaseOrder  = "procurement.change_purchase_order"
-	DeletePurchaseOrder  = "procurement.delete_purchase_order"
-	AddVendor            = "procurement.add_vendor"
-	ChangeVendor         = "procurement.change_vendor"
-	DeleteVendor         = "procurement.delete_vendor"
-	AddItem              = "procurement.add_item"
-	ChangeItem           = "procurement.change_item"
-	DeleteItem           = "procurement.delete_item"
-	AddBudget            = "procurement.add_budget"
-	ChangeBudget         = "procurement.change_budget"
-	DeleteBudget         = "procurement.delete_budget"
-	ManageBudgetPeriod   = "procurement.manage_budget_period"
+	// ChargeOtherDept exempts a requisition from the budget/department match
+	// (decision D2): its holder may charge another department's envelope.
+	ChargeOtherDept = "procurement.charge_other_dept"
+	// Tiered purchase-order approval (decision D4): the same amount bands as
+	// requisitions, mapped in purchase_order_approval_tiers.
+	ApprovePurchaseOrderTier1 = "procurement.approve_purchase_order_tier1"
+	ApprovePurchaseOrderTier2 = "procurement.approve_purchase_order_tier2"
+	ApprovePurchaseOrderTier3 = "procurement.approve_purchase_order_tier3"
+	AddPurchaseOrder          = "procurement.add_purchase_order"
+	ChangePurchaseOrder       = "procurement.change_purchase_order"
+	DeletePurchaseOrder       = "procurement.delete_purchase_order"
+	AddVendor                 = "procurement.add_vendor"
+	ChangeVendor              = "procurement.change_vendor"
+	DeleteVendor              = "procurement.delete_vendor"
+	AddItem                   = "procurement.add_item"
+	ChangeItem                = "procurement.change_item"
+	DeleteItem                = "procurement.delete_item"
+	AddBudget                 = "procurement.add_budget"
+	ChangeBudget              = "procurement.change_budget"
+	DeleteBudget              = "procurement.delete_budget"
+	ManageBudgetPeriod        = "procurement.manage_budget_period"
 	// ViewPlans and ChangePlans gate the budget planning pages (migration
 	// 045): objectives, weekly activities, budget work lines, procurement plan
 	// items and quarterly caps. Which allocations a holder may see or edit is
@@ -61,4 +69,7 @@ const (
 	EmitNotification = "procurement.emit_notification"
 	ViewOwnPO        = "procurement.view_own_po"
 	ViewOwnInvoice   = "procurement.view_own_invoice"
+	// Supplier portal tender (decision D6): invited RFQs and own quotes.
+	ViewOwnRfq     = "procurement.view_own_rfq"
+	SubmitOwnQuote = "procurement.submit_own_quote"
 )

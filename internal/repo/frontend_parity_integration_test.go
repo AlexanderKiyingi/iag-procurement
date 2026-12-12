@@ -98,7 +98,7 @@ func TestRequisitionAssignmentRoundTrip(t *testing.T) {
 func TestPOPaymentTermsOnPatchAndAward(t *testing.T) {
 	_, p := budgetControlPool(t)
 	ctx := context.Background()
-	vendorID, _, budgetID, poID := receivingFixture(t, p, ctx, 100)
+	_, _, _, poID := receivingFixture(t, p, ctx, 100)
 	actor := "buyer-" + uuid.NewString()
 
 	po, err := p.UpdatePurchaseOrder(ctx, poID, nil, nil, nil, nil, nil, nil, nil, nil, actor,
@@ -119,16 +119,21 @@ func TestPOPaymentTermsOnPatchAndAward(t *testing.T) {
 		t.Fatalf("get: %v %+v", err, got)
 	}
 
-	// Award copies the terms onto the PO it raises.
-	rfq, err := p.CreateRfq(ctx, "Award terms "+uuid.NewString(), nil, []string{vendorID}, "", actor)
+	// Award copies the terms onto the PO it raises (tender rules from
+	// migration 042: an approved requisition, quote lines, a justification).
+	f := tenderSetup(t, p, ctx, 1)
+	unsealed := false
+	rfq, err := p.CreateRfq(ctx, RfqInput{Title: "Award terms " + uuid.NewString(), RequisitionID: f.reqID,
+		Invited: f.vendors, Sealed: &unsealed, Lines: []RfqLineInput{{ItemID: f.items[0], Qty: 1}}}, actor)
 	if err != nil {
 		t.Fatalf("rfq: %v", err)
 	}
-	q, err := p.CreateRfqQuote(ctx, rfq.ID, vendorID, 250, "", "", actor)
+	q, err := p.CreateRfqQuote(ctx, rfq.ID, QuoteInput{VendorID: f.vendors[0], Currency: "UGX",
+		Lines: []QuoteLineInput{{RfqLineID: rfq.Lines[0].ID, UnitPrice: 250}}}, actor)
 	if err != nil {
 		t.Fatalf("quote: %v", err)
 	}
-	awarded, err := p.AwardRfq(ctx, rfq.ID, q.ID, "", budgetID, nil, actor,
+	awarded, err := p.AwardRfq(ctx, rfq.ID, q.ID, "", "only bidder", "", nil, actor,
 		POPaymentTerms{Terms: strp("50% advance"), Method: strp("Mobile money")})
 	if err != nil {
 		t.Fatalf("award: %v", err)

@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"iag-procurement/backend/internal/models"
+	"iag-procurement/backend/internal/repo"
 )
 
 type patchItemBody struct {
@@ -112,24 +113,26 @@ func (a *API) deleteBudget(c *gin.Context) {
 }
 
 type patchRfqBody struct {
-	Title            *string   `json:"title"`
-	Status           *string   `json:"status"`
-	DueDate          *string   `json:"dueDate"`          // if present and empty: clear
-	WinnerVendorID   *string   `json:"winnerVendorId"`   // if present and empty: clear
-	InvitedVendorIDs *[]string `json:"invitedVendorIds"` // if present: replace entire list
-	RequisitionID    *string   `json:"requisitionId"`    // if present and empty: clear
+	Title            *string        `json:"title"`
+	Status           *string        `json:"status"`
+	DueDate          *string        `json:"dueDate"`          // if present and empty: clear
+	WinnerVendorID   *string        `json:"winnerVendorId"`   // if present and empty: clear
+	InvitedVendorIDs *[]string      `json:"invitedVendorIds"` // if present: replace entire list
+	RequisitionID    *string        `json:"requisitionId"`    // must name an approved requisition
+	Lines            *[]rfqLineBody `json:"lines"`            // if present: replace (409 once quoted)
+	Sealed           *bool          `json:"sealed"`           // 409 once quoted
 }
 
 // validRfqStatuses is the allowed set for a PATCH status transition on an RFQ.
-// The award route sets Awarded itself; it stays in the list so a client that
-// mirrors the award back does not get a 400.
+// "Awarded" is not in it: only POST /rfqs/:id/award may set it, because the
+// award is what raises the PO and books the commitment. A PATCH to Awarded left
+// an RFQ awarded with no PO and no winner check.
 var validRfqStatuses = map[string]bool{
 	// A draft is an RFQ not yet sent to its vendors; the procurement app's
 	// "save as draft" writes exactly this word.
 	"draft":     true,
 	"open":      true,
 	"closed":    true,
-	"awarded":   true,
 	"cancelled": true,
 }
 
@@ -144,8 +147,12 @@ func (a *API) patchRfq(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	if body.Status != nil && strings.EqualFold(strings.TrimSpace(*body.Status), "awarded") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "use POST /rfqs/:id/award"})
+		return
+	}
 	if body.Status != nil && !validRfqStatuses[strings.ToLower(strings.TrimSpace(*body.Status))] {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid status; allowed: draft, open, closed, awarded, cancelled"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid status; allowed: draft, open, closed, cancelled"})
 		return
 	}
 	var duePtr **time.Time
@@ -173,7 +180,12 @@ func (a *API) patchRfq(c *gin.Context) {
 	var reqID *string
 	if body.RequisitionID != nil {
 		s := strings.TrimSpace(*body.RequisitionID)
-		reqID = &s // empty clears
+		reqID = &s
+	}
+	var lines *[]repo.RfqLineInput
+	if body.Lines != nil {
+		l := rfqLineInputs(*body.Lines)
+		lines = &l
 	}
 	row, err := a.procurement.UpdateRfq(
 		c.Request.Context(),
@@ -184,6 +196,8 @@ func (a *API) patchRfq(c *gin.Context) {
 		winner,
 		body.InvitedVendorIDs,
 		reqID,
+		lines,
+		body.Sealed,
 		authActorEmail(c),
 	)
 	if mapProcurementErr(c, err) {
@@ -216,6 +230,7 @@ type patchContractBody struct {
 	Currency        *string  `json:"currency"`
 	Status          *string  `json:"status"`
 	CommittedVolume *float64 `json:"committedVolume"`
+	Notes           *string  `json:"notes"`
 }
 
 func (a *API) patchContract(c *gin.Context) {
@@ -274,6 +289,7 @@ func (a *API) patchContract(c *gin.Context) {
 		body.Currency,
 		body.Status,
 		body.CommittedVolume,
+		body.Notes,
 		authActorEmail(c),
 	)
 	if mapProcurementErr(c, err) {
@@ -310,6 +326,9 @@ type patchInvoiceBody struct {
 	InvoiceDate        *string  `json:"invoiceDate"` // if present and empty: clear
 	VarianceResolution *string  `json:"varianceResolution"`
 	DueDate            *string  `json:"dueDate"` // if present and empty: clear
+	Quantity           *float64 `json:"quantity"`
+	VatAmount          *float64 `json:"vatAmount"`
+	TaxCode            *string  `json:"taxCode"`
 }
 
 // validInvoiceStatuses is the allowed set for a PATCH status transition on an
@@ -317,12 +336,13 @@ type patchInvoiceBody struct {
 // the handler refuses to set them here: approved is the approval route's job
 // and paid is written by the finance payment writeback.
 var validInvoiceStatuses = map[string]bool{
-	"pending":   true,
-	"approved":  true,
-	"paid":      true,
-	"disputed":  true,
-	"rejected":  true,
-	"cancelled": true,
+	"pending":          true,
+	"pending approval": true,
+	"approved":         true,
+	"paid":             true,
+	"disputed":         true,
+	"rejected":         true,
+	"cancelled":        true,
 }
 
 const invoiceStatusViaApprovalMsg = "invoice status is set by the approval route; approve via POST /invoices/{id}/approve (paid is recorded by the payment writeback)"
@@ -406,6 +426,7 @@ func (a *API) patchInvoice(c *gin.Context) {
 		datePtr,
 		body.VarianceResolution,
 		duePtr,
+		repo.InvoiceTaxPatch{Quantity: body.Quantity, VatAmount: body.VatAmount, TaxCode: body.TaxCode},
 		authActorEmail(c),
 	)
 	if mapProcurementErr(c, err) {
@@ -441,16 +462,23 @@ type patchPoBody struct {
 	poPaymentTermsFields
 }
 
-// validPoStatuses is the allowed set for a PATCH status transition on a PO.
+// validPoStatuses is the allowed set for a PATCH status on a PO: the manual
+// moves only. Approved/Rejected come from POST /purchase-orders/:id/approve and
+// /reject, and receipt statuses are computed from goods receipts.
 var validPoStatuses = map[string]bool{
 	"draft":            true,
 	"pending approval": true,
-	"approved":         true,
-	"rejected":         true,
-	"ordered":          true,
-	"received":         true,
-	"closed":           true,
 	"cancelled":        true,
+}
+
+// poActionStatuses are refused on PATCH with a pointer to the actions. The
+// repo lets a PATCH that re-sends the PO's current status through, so a client
+// saving the whole record is not refused.
+var poActionStatuses = map[string]bool{
+	"approved":           true,
+	"rejected":           true,
+	"received":           true,
+	"partially received": true,
 }
 
 func (a *API) patchPurchaseOrder(c *gin.Context) {
@@ -464,9 +492,12 @@ func (a *API) patchPurchaseOrder(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if body.Status != nil && !validPoStatuses[strings.ToLower(strings.TrimSpace(*body.Status))] {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid status; allowed: draft, pending approval, approved, rejected, ordered, received, closed, cancelled"})
-		return
+	if body.Status != nil {
+		st := strings.ToLower(strings.TrimSpace(*body.Status))
+		if !validPoStatuses[st] && !poActionStatuses[st] {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid status; allowed: Draft, Pending Approval, Cancelled"})
+			return
+		}
 	}
 	var exPtr **time.Time
 	if body.ExpectedDate != nil {

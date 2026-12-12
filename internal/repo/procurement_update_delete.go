@@ -166,9 +166,6 @@ func (p *Procurement) UpdateRequisition(
 	if title != nil && strings.TrimSpace(*title) == "" {
 		return nil, fmt.Errorf("%w: title is required", ErrInvalidArgument)
 	}
-	if budgetID != nil && strings.TrimSpace(*budgetID) == "" {
-		return nil, fmt.Errorf("%w: budgetId cannot be blank", ErrInvalidArgument)
-	}
 	// Lifecycle transitions must run through the tiered approval engine
 	// (POST /requisitions/:id/approve|reject) and PO issue (RFQ award / PO
 	// create), which maintain the per-tier signature ledger and segregation of
@@ -199,6 +196,58 @@ func (p *Procurement) UpdateRequisition(
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+
+	// Current money state, locked: approval froze it (1.5), and a budget/dept
+	// change is re-checked against the dept (1.1, D2).
+	var (
+		curStatus, curDept, curCurrency, curBudget string
+		curTotal                                   float64
+		curCommitted, curReleased                  bool
+	)
+	if err := tx.QueryRow(ctx, `
+		SELECT status, dept, currency, COALESCE(budget_id::text, ''), total, budget_committed, pre_released
+		FROM requisitions WHERE id = $1 FOR UPDATE`, id,
+	).Scan(&curStatus, &curDept, &curCurrency, &curBudget, &curTotal, &curCommitted, &curReleased); err != nil {
+		if err == pgx.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	moneyEdit := floatChanged(total, curTotal) || strChanged(currency, curCurrency) ||
+		strChanged(dept, curDept) || strChanged(budgetID, curBudget)
+	releaseOnClose := false
+	if requisitionLocked(curStatus) {
+		if moneyEdit {
+			return nil, ErrRequisitionLocked
+		}
+		if status != nil {
+			switch strings.ToLower(strings.TrimSpace(*status)) {
+			case "draft", "pending approval":
+				// Reopening would leave the pre-commit and the tier ledger
+				// behind; the desk chain's amend is the path back.
+				return nil, ErrRequisitionLocked
+			case "closed":
+				// Closing an approved requisition that never became a PO
+				// abandons it: release the pre-encumbrance.
+				releaseOnClose = !strings.EqualFold(strings.TrimSpace(curStatus), "closed") && curCommitted && !curReleased
+			}
+		}
+	}
+	if strChanged(dept, curDept) || budgetID != nil {
+		nextDept := curDept
+		if dept != nil {
+			nextDept = *dept
+		}
+		nextBudget := curBudget
+		if budgetID != nil {
+			nextBudget = *budgetID
+		}
+		resolved, err := p.resolveRequisitionBudget(ctx, tx, nextDept, nextBudget)
+		if err != nil {
+			return nil, err
+		}
+		budgetID = &resolved
+	}
 
 	ct, err := tx.Exec(ctx, `
 		UPDATE requisitions SET
@@ -246,12 +295,12 @@ func (p *Procurement) UpdateRequisition(
 	)
 	out := models.Requisition{}
 	if err := tx.QueryRow(ctx, `
-		SELECT id, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id,
+		SELECT id, COALESCE(doc_no, ''), upstream_approval, title, dept, requester, priority, status, created_at, needed_by, total, currency, COALESCE(budget_id::text, ''),
 		       pm_requisition_id, pm_workspace_owner, budget_committed, pre_released, notes,
 		       origin_system, origin_ref
 		FROM requisitions WHERE id = $1`, id,
 	).Scan(
-		&out.ID, &out.Title, &out.Dept, &out.Requester, &out.Priority, &out.Status,
+		&out.ID, &out.DocNo, &out.UpstreamApproval, &out.Title, &out.Dept, &out.Requester, &out.Priority, &out.Status,
 		&createdAt, &needed, &out.Total, &out.Currency, &out.BudgetID,
 		&pmReqID, &pmOwner, &budgetCommitted, &preReleased, &out.Notes,
 		&out.OriginSystem, &out.OriginRef,
@@ -266,6 +315,12 @@ func (p *Procurement) UpdateRequisition(
 		return nil, err
 	}
 
+	if releaseOnClose {
+		if err := p.applyBudgetCommitment(ctx, tx, out.ID, "rejected", curCommitted, curReleased, curBudget, money(curTotal)); err != nil {
+			return nil, err
+		}
+	}
+
 	// On a terminal status transition: (1) encumber/release the budget
 	// idempotently and (2) enqueue the outcome event in THIS transaction, so the
 	// status change, the budget movement, and the cross-service notification all
@@ -278,10 +333,10 @@ func (p *Procurement) UpdateRequisition(
 			if outcome == "approved" && sameActor(auditUser, out.Requester) {
 				return nil, fmt.Errorf("%w: requester cannot approve their own requisition", ErrForbidden)
 			}
-			if err := p.applyBudgetCommitment(ctx, tx, out.ID, outcome, budgetCommitted, preReleased, out.BudgetID, out.Total); err != nil {
+			if err := p.applyBudgetCommitment(ctx, tx, out.ID, outcome, budgetCommitted, preReleased, out.BudgetID, money(out.Total)); err != nil {
 				return nil, err
 			}
-			if err := p.enqueueRequisitionOutcome(ctx, tx, outcome, out.ID, deref(pmReqID), deref(pmOwner), auditUser, out.BudgetID); err != nil {
+			if err := p.enqueueRequisitionOutcome(ctx, tx, outcome, out.ID, deref(pmReqID), deref(pmOwner), auditUser, out.BudgetID, ""); err != nil {
 				return nil, err
 			}
 		}

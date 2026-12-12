@@ -180,14 +180,16 @@ func TestGrnQCGateHoldsPostingAgainstTheDatabase(t *testing.T) {
 
 func TestInvoiceApprovalVarianceGateAgainstTheDatabase(t *testing.T) {
 	p, ctx := testProcurement(t)
-	vendorID, itemID, _, poID := receivingFixture(t, p, ctx, 100)
+	// PO of 200, of which 100 has been received: the match is against the
+	// received 100, while the PO total leaves room for the 12% over.
+	vendorID, itemID, _, poID := receivingFixture(t, p, ctx, 200)
 	if _, err := p.CreateGrn(ctx, vendorID, &poID, "receiver", "Posted", nil,
 		[]models.GrnLine{{ItemID: itemID, Qty: 1, UnitPrice: 100}}, false, "", "", "", "tester"); err != nil {
 		t.Fatalf("grn: %v", err)
 	}
 
 	due := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-	inv, err := p.CreateInvoice(ctx, vendorID, &poID, 112, "USD", nil, nil, "", &due, "tester")
+	inv, err := p.CreateInvoice(ctx, vendorID, &poID, 112, "", nil, nil, "", &due, InvoiceTax{}, "tester")
 	if err != nil {
 		t.Fatalf("invoice: %v", err)
 	}
@@ -196,14 +198,14 @@ func TestInvoiceApprovalVarianceGateAgainstTheDatabase(t *testing.T) {
 	}
 
 	_, err = p.ApproveInvoice(ctx, inv.ID, "approver")
-	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "differs from purchase order by 12.0% (tolerance 2%)") {
+	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "differs from the received value by 12.0% (tolerance 2%)") {
 		t.Fatalf("12%% over with no resolution: want the variance conflict, got %v", err)
 	}
 
 	// Recording a resolution clears the variance gate; the three-way match
 	// still stands behind it (amounts disagree, so it stays Amount variance).
 	res := "freight surcharge agreed with vendor"
-	patched, err := p.UpdateInvoice(ctx, inv.ID, nil, nil, nil, nil, nil, nil, nil, nil, &res, nil, "tester")
+	patched, err := p.UpdateInvoice(ctx, inv.ID, nil, nil, nil, nil, nil, nil, nil, nil, &res, nil, InvoiceTaxPatch{}, "tester")
 	if err != nil {
 		t.Fatalf("record resolution: %v", err)
 	}
@@ -216,7 +218,7 @@ func TestInvoiceApprovalVarianceGateAgainstTheDatabase(t *testing.T) {
 	}
 
 	// Inside the tolerance and matched: approves.
-	ok, err := p.CreateInvoice(ctx, vendorID, &poID, 100, "USD", nil, nil, "", nil, "tester")
+	ok, err := p.CreateInvoice(ctx, vendorID, &poID, 100, "", nil, nil, "", nil, InvoiceTax{}, "tester")
 	if err != nil {
 		t.Fatalf("matched invoice: %v", err)
 	}
@@ -230,7 +232,7 @@ func TestInvoiceApprovalVarianceGateAgainstTheDatabase(t *testing.T) {
 
 	// dueDate present-and-nil clears.
 	var nilTime *time.Time
-	cleared, err := p.UpdateInvoice(ctx, inv.ID, nil, nil, nil, nil, nil, nil, nil, nil, nil, &nilTime, "tester")
+	cleared, err := p.UpdateInvoice(ctx, inv.ID, nil, nil, nil, nil, nil, nil, nil, nil, nil, &nilTime, InvoiceTaxPatch{}, "tester")
 	if err != nil {
 		t.Fatalf("clear due date: %v", err)
 	}
@@ -273,7 +275,7 @@ func TestFormFieldsRoundTripOnRequisitionContractAndLinks(t *testing.T) {
 		t.Fatalf("update echo notes = %q", req2.Notes)
 	}
 
-	c, err := p.CreateContract(ctx, vendorID, "Supply agreement", nil, nil, 5000, "USD", "", 1200, actor)
+	c, err := p.CreateContract(ctx, vendorID, "Supply agreement", nil, nil, 5000, "USD", "", 1200, "", actor)
 	if err != nil {
 		t.Fatalf("contract: %v", err)
 	}
@@ -281,7 +283,7 @@ func TestFormFieldsRoundTripOnRequisitionContractAndLinks(t *testing.T) {
 		t.Fatalf("create echo committedVolume = %v", c.CommittedVolume)
 	}
 	vol := 1500.0
-	c2, err := p.UpdateContract(ctx, c.ID, nil, nil, nil, nil, nil, nil, nil, &vol, actor)
+	c2, err := p.UpdateContract(ctx, c.ID, nil, nil, nil, nil, nil, nil, nil, &vol, nil, actor)
 	if err != nil {
 		t.Fatalf("update contract: %v", err)
 	}
@@ -290,6 +292,10 @@ func TestFormFieldsRoundTripOnRequisitionContractAndLinks(t *testing.T) {
 	}
 
 	// PO raised for the requisition returns the link, and PATCH can clear it.
+	// A PO needs an approved requisition (plan 2.5).
+	if _, _, err := p.ApproveRequisitionTier(ctx, req.ID, "approver-"+uuid.NewString(), func(string) bool { return true }, ""); err != nil {
+		t.Fatalf("approve requisition: %v", err)
+	}
 	po, err := p.CreatePurchaseOrder(ctx, vendorID, "Linked PO", "", budgetID, req.ID, nil,
 		[]models.PoLine{{ItemID: itemID, Qty: 1, Price: 50}}, actor)
 	if err != nil {
@@ -314,21 +320,18 @@ func TestFormFieldsRoundTripOnRequisitionContractAndLinks(t *testing.T) {
 		t.Fatalf("requisitionId after clear = %q", po2.RequisitionID)
 	}
 
-	rfq, err := p.CreateRfq(ctx, "Linked RFQ", nil, nil, req.ID, actor)
+	rfq, err := p.CreateRfq(ctx, RfqInput{Title: "Linked RFQ", RequisitionID: req.ID}, actor)
 	if err != nil {
 		t.Fatalf("rfq: %v", err)
 	}
 	if rfq.RequisitionID != req.ID {
 		t.Fatalf("rfq create echo requisitionId = %q", rfq.RequisitionID)
 	}
-	rfq2, err := p.UpdateRfq(ctx, rfq.ID, nil, nil, nil, nil, nil, &empty, actor)
-	if err != nil {
-		t.Fatalf("clear rfq link: %v", err)
+	// An RFQ is raised from a requisition (plan 4.5): the link cannot be cleared.
+	if _, err := p.UpdateRfq(ctx, rfq.ID, nil, nil, nil, nil, nil, &empty, nil, nil, actor); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("clear rfq link: want ErrInvalidArgument, got %v", err)
 	}
-	if rfq2.RequisitionID != "" {
-		t.Fatalf("rfq requisitionId after clear = %q", rfq2.RequisitionID)
-	}
-	rfq3, err := p.UpdateRfq(ctx, rfq.ID, nil, nil, nil, nil, nil, &req.ID, actor)
+	rfq3, err := p.UpdateRfq(ctx, rfq.ID, nil, nil, nil, nil, nil, &req.ID, nil, nil, actor)
 	if err != nil {
 		t.Fatalf("relink rfq: %v", err)
 	}
@@ -433,23 +436,26 @@ func TestPresentAndEmptyClearsEveryDate(t *testing.T) {
 	}
 
 	// rfqs.due_date
-	rfq, err := p.CreateRfq(ctx, "Clear dates", &day, []string{vendorID}, "", actor)
+	if _, err := p.pool.Exec(ctx, `UPDATE requisitions SET status = 'Approved' WHERE id = $1`, req.ID); err != nil {
+		t.Fatal(err)
+	}
+	rfq, err := p.CreateRfq(ctx, RfqInput{Title: "Clear dates", DueDate: &day, Invited: []string{vendorID}, RequisitionID: req.ID}, actor)
 	if err != nil {
 		t.Fatalf("rfq: %v", err)
 	}
-	if r, err := p.UpdateRfq(ctx, rfq.ID, nil, nil, clear, nil, nil, nil, actor); err != nil || r.DueDate != "" {
+	if r, err := p.UpdateRfq(ctx, rfq.ID, nil, nil, clear, nil, nil, nil, nil, nil, actor); err != nil || r.DueDate != "" {
 		t.Fatalf("clear rfq dueDate: err=%v dueDate=%q", err, r.DueDate)
 	}
 
 	// contracts.start_date / end_date
-	c, err := p.CreateContract(ctx, vendorID, "Clear dates", &day, &day, 10, "USD", "", 0, actor)
+	c, err := p.CreateContract(ctx, vendorID, "Clear dates", &day, &day, 10, "USD", "", 0, "", actor)
 	if err != nil {
 		t.Fatalf("contract: %v", err)
 	}
-	if r, err := p.UpdateContract(ctx, c.ID, nil, nil, clear, nil, nil, nil, nil, nil, actor); err != nil || r.StartDate != "" || r.EndDate == "" {
+	if r, err := p.UpdateContract(ctx, c.ID, nil, nil, clear, nil, nil, nil, nil, nil, nil, actor); err != nil || r.StartDate != "" || r.EndDate == "" {
 		t.Fatalf("clear startDate only: err=%v start=%q end=%q", err, r.StartDate, r.EndDate)
 	}
-	if r, err := p.UpdateContract(ctx, c.ID, nil, nil, nil, clear, nil, nil, nil, nil, actor); err != nil || r.EndDate != "" {
+	if r, err := p.UpdateContract(ctx, c.ID, nil, nil, nil, clear, nil, nil, nil, nil, nil, actor); err != nil || r.EndDate != "" {
 		t.Fatalf("clear endDate: err=%v end=%q", err, r.EndDate)
 	}
 
@@ -473,16 +479,16 @@ func TestPresentAndEmptyClearsEveryDate(t *testing.T) {
 	}
 
 	// invoices.invoice_date and due_date
-	inv, err := p.CreateInvoice(ctx, vendorID, nil, 10, "USD", &day, nil, "", &day, actor)
+	inv, err := p.CreateInvoice(ctx, vendorID, nil, 10, "USD", &day, nil, "", &day, InvoiceTax{}, actor)
 	if err != nil {
 		t.Fatalf("invoice: %v", err)
 	}
-	if r, err := p.UpdateInvoice(ctx, inv.ID, nil, nil, nil, nil, nil, nil, nil, clear, nil, nil, actor); err != nil || r.InvoiceDate != "" || r.DueDate == "" {
+	if r, err := p.UpdateInvoice(ctx, inv.ID, nil, nil, nil, nil, nil, nil, nil, clear, nil, nil, InvoiceTaxPatch{}, actor); err != nil || r.InvoiceDate != "" || r.DueDate == "" {
 		t.Fatalf("clear invoiceDate only: err=%v invoiceDate=%q dueDate=%q", err, r.InvoiceDate, r.DueDate)
 	}
 	// And an update that never mentions a date leaves it alone.
 	title := "untouched"
-	if r, err := p.UpdateContract(ctx, c.ID, nil, &title, nil, nil, nil, nil, nil, nil, actor); err != nil || r.Title != title {
+	if r, err := p.UpdateContract(ctx, c.ID, nil, &title, nil, nil, nil, nil, nil, nil, nil, actor); err != nil || r.Title != title {
 		t.Fatalf("unrelated patch: err=%v %+v", err, r)
 	}
 }
