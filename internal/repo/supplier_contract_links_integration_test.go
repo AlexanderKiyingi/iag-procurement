@@ -110,3 +110,26 @@ func TestPurchaseOrderAgainstSupplierContract(t *testing.T) {
 		t.Fatal("contract not listed")
 	}
 }
+
+// RepublishVendors re-sends the supplier master so a late joiner
+// (contract-management's mirror) can fill its copy.
+func TestRepublishVendors(t *testing.T) {
+	p, ctx := outboxProcurement(t)
+	v, err := p.CreateVendor(ctx, "Republish "+uuid.NewString()[:6], "", "Works", "", "r@x.test", "", "UG", "", 0, "Active", "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var party string
+	if err := p.pool.QueryRow(ctx, `SELECT COALESCE(party_id::text, '') FROM vendors WHERE id::text = $1`, v.ID).Scan(&party); err != nil || party == "" {
+		t.Fatalf("vendor party = %q, %v", party, err)
+	}
+	before := len(outboxPayloads(t, p, ctx, "party.vendor.upserted", party))
+	n, err := p.RepublishVendors(ctx)
+	if err != nil || n < 1 {
+		t.Fatalf("republish = %d, %v", n, err)
+	}
+	got := outboxPayloads(t, p, ctx, "party.vendor.upserted", party)
+	if len(got) != before+1 || got[len(got)-1]["code"] != v.ID || got[len(got)-1]["email"] != "r@x.test" {
+		t.Fatalf("republished = %v", got)
+	}
+}

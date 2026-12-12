@@ -325,3 +325,18 @@ func (a *API) postPurchaseOrder(c *gin.Context) {
 	a.InvalidateSeedCache(c.Request.Context())
 	c.JSON(http.StatusCreated, row)
 }
+
+// republishVendors re-sends the supplier master on the event bus (see
+// repo.RepublishVendors), e.g. once after contract-management starts
+// mirroring it.
+func (a *API) republishVendors(c *gin.Context) {
+	if a.procurement == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
+		return
+	}
+	n, err := a.procurement.RepublishVendors(c.Request.Context())
+	if mapProcurementErr(c, err) {
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"queued": n})
+}

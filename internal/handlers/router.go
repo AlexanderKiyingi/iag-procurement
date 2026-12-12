@@ -194,6 +194,7 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.DELETE("/admin/approval-chains/:chain", middleware.RequirePermission(rbac.ManageApprovalChains), a.deleteDeskChain)
 			mut.POST("/admin/approval-chains/reload", middleware.RequirePermission(rbac.ManageApprovalChains), a.reloadDeskChains)
 			mut.PUT("/admin/approval-tiers/:kind", middleware.RequirePermission(rbac.ManageApprovalChains), a.putApprovalTiers)
+			mut.POST("/admin/vendors/republish", middleware.RequirePermission(rbac.ChangeVendor), a.republishVendors)
 			mut.POST("/purchase-orders", middleware.RequirePermission(rbac.AddPurchaseOrder), a.postPurchaseOrder)
 			mut.PATCH("/purchase-orders/:id", middleware.RequirePermission(rbac.ChangePurchaseOrder), a.patchPurchaseOrder)
 			mut.PUT("/purchase-orders/:id/contract", middleware.RequirePermission(rbac.ChangePurchaseOrder), a.putPOContract)

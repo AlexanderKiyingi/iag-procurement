@@ -86,3 +86,44 @@ func (p *Procurement) UpsertVendorByParty(ctx context.Context, partyID, code, na
 		strings.TrimSpace(country), strings.TrimSpace(status), partyID, scmBiz)
 	return err
 }
+
+// RepublishVendors re-sends party.vendor.upserted for every vendor that has a
+// party id, so a service that joined the mesh later (contract-management's
+// supplier mirror) can fill its copy of the supplier master. Consumers upsert
+// on party_id, so a re-send changes nothing for those already in step. It
+// returns how many were queued; 0 when the event bus is off.
+func (p *Procurement) RepublishVendors(ctx context.Context) (int, error) {
+	if p.outbox == nil {
+		return 0, nil
+	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, name, category, email, phone, country, status, party_id::text
+		FROM vendors WHERE party_id IS NOT NULL ORDER BY id`)
+	if err != nil {
+		return 0, err
+	}
+	var batch []events.VendorUpsert
+	for rows.Next() {
+		var v events.VendorUpsert
+		if err := rows.Scan(&v.Code, &v.Name, &v.Category, &v.Email, &v.Phone, &v.Country, &v.Status, &v.PartyID); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		batch = append(batch, v)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, v := range batch {
+		if err := p.enqueueVendorUpsertedTx(ctx, tx, v); err != nil {
+			return 0, err
+		}
+	}
+	return len(batch), tx.Commit(ctx)
+}

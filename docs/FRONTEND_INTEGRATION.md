@@ -257,6 +257,7 @@ Cross-service supplier portal also uses:
 | Method | Path | Permission |
 |---|---|---|
 | GET | `/admin/audit-logs` | `audit.view_api_log` |
+| POST | `/admin/vendors/republish` | `procurement.change_vendor` — re-sends `party.vendor.upserted` for every vendor with a party id (`{queued: n}`); run once after a new service starts mirroring suppliers (contract management) |
 
 > `/api/v1/admin/users`, `/admin/groups`, etc. return **410 Gone** in jwt mode.
 > Use iag-authentication admin APIs for IAM.
