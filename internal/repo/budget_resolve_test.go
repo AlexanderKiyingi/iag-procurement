@@ -60,7 +60,7 @@ func TestResolveBudgetForDept(t *testing.T) {
 	}
 
 	// The PM import refuses an empty budget instead of inventing one.
-	if _, err := p.ImportPMRequisition(ctx, "pm-"+uuid.NewString(), "", "Spanners", "Maint", "x@y", "Medium", "", 100, "UGX", "", "", "", "evt"); !errors.Is(err, ErrNoBudget) {
+	if _, err := p.ImportPMRequisition(ctx, PMImport{PMID: "pm-" + uuid.NewString(), Kind: PMKindCash, Title: "Spanners", Dept: "Maint", Requester: "x@y", Priority: "Medium", Total: 100, Currency: "UGX", SourceEventID: "evt"}); !errors.Is(err, ErrNoBudget) {
 		t.Fatalf("PM import with no budget: %v", err)
 	}
 }

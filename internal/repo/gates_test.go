@@ -52,7 +52,7 @@ func TestInvoiceVarianceGate(t *testing.T) {
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("12%% over with no resolution: want ErrConflict, got %v", err)
 	}
-	want := "invoice differs from purchase order by 12.0% (tolerance 2%); record a variance resolution before approving"
+	want := "invoice differs from the received value by 12.0% (tolerance 2%); record a variance resolution before approving"
 	if !strings.Contains(err.Error(), want) {
 		t.Fatalf("message = %q, want it to contain %q", err.Error(), want)
 	}

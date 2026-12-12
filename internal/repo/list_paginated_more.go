@@ -54,6 +54,43 @@ func (p *Procurement) ListBudgets(ctx context.Context, limit, offset int, q stri
 	return out, rows.Err()
 }
 
+// ListBudgetsForDept lists envelopes for a department (alias-normalised, so
+// "Production" finds PROD envelopes), optionally only open ones (period not
+// closed). It backs the requisition budget picker; remaining is the live
+// headroom. Most headroom first within the newest period.
+func (p *Procurement) ListBudgetsForDept(ctx context.Context, dept string, openOnly bool, limit, offset int) ([]models.Budget, error) {
+	cands := deptMatchCandidates(dept)
+	if len(cands) == 0 {
+		cands = []string{}
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT id, code, period, allocated, pre_committed, committed, spent, remaining, dept, period_end, period_closed_at
+		FROM budgets
+		WHERE ($1::text[] = '{}' OR lower(dept) = ANY (SELECT lower(x) FROM unnest($1::text[]) x))
+		  AND (NOT $2 OR period_closed_at IS NULL)
+		ORDER BY period DESC, remaining DESC, id
+		LIMIT $3 OFFSET $4`, cands, openOnly, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.Budget{}
+	for rows.Next() {
+		var b models.Budget
+		var periodEnd, periodClosedAt *time.Time
+		if err := rows.Scan(&b.ID, &b.Code, &b.Period, &b.Allocated, &b.PreCommitted, &b.Committed,
+			&b.Spent, &b.Remaining, &b.Dept, &periodEnd, &periodClosedAt); err != nil {
+			return nil, err
+		}
+		b.PeriodEnd = dayStr(periodEnd)
+		if periodClosedAt != nil {
+			b.PeriodClosedAt = periodClosedAt.UTC().Format(time.RFC3339)
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
 // ListRfqs returns a filtered, paged slice of RFQs (q matches id, title or
 // status).
 func (p *Procurement) ListRfqs(ctx context.Context, limit, offset int, q string) ([]models.Rfq, error) {
@@ -62,27 +99,28 @@ func (p *Procurement) ListRfqs(ctx context.Context, limit, offset int, q string)
 	if sp != "" {
 		where = "WHERE id::text ILIKE " + sp + " OR title ILIKE " + sp + " OR status ILIKE " + sp + " "
 	}
-	rows, err := p.pool.Query(ctx, `
-		SELECT id, title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, COALESCE(requisition_id::text, '')
-		FROM rfqs `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
+	rows, err := p.pool.Query(ctx, `SELECT `+rfqSelectCols+` FROM rfqs `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []models.Rfq{}
 	for rows.Next() {
-		var r models.Rfq
-		var due, created *time.Time
-		var winner *string
-		if err := rows.Scan(&r.ID, &r.Title, &r.Status, &due, &created, &winner, &r.InvitedVendors, &r.RequisitionID); err != nil {
+		r, err := scanRfq(rows)
+		if err != nil {
+			rows.Close()
 			return nil, err
 		}
-		r.DueDate = dayStr(due)
-		r.CreatedAt = dayStr(created)
-		r.WinnerVendor = winner
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if err := attachRfqLines(ctx, p.pool, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ListGrns returns a filtered, paged slice of goods receipts with their lines
@@ -98,7 +136,7 @@ func (p *Procurement) ListGrns(ctx context.Context, limit, offset int, q string)
 			" OR status ILIKE " + sp + " "
 	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, po_id, vendor_id, received_date, received_by, status, quality_critical, qc_status, warehouse, notes
+		SELECT id, COALESCE(doc_no, ''), po_id, vendor_id, received_date, received_by, status, quality_critical, qc_status, warehouse, notes
 		FROM grns `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
 		return nil, err
@@ -110,7 +148,7 @@ func (p *Procurement) ListGrns(ctx context.Context, limit, offset int, q string)
 		var g models.Grn
 		var poID *string
 		var rd *time.Time
-		if err := rows.Scan(&g.ID, &poID, &g.VendorID, &rd, &g.ReceivedBy, &g.Status,
+		if err := rows.Scan(&g.ID, &g.DocNo, &poID, &g.VendorID, &rd, &g.ReceivedBy, &g.Status,
 			&g.QualityCritical, &g.QCStatus, &g.Warehouse, &g.Notes); err != nil {
 			return nil, err
 		}
@@ -163,7 +201,7 @@ func (p *Procurement) ListContracts(ctx context.Context, limit, offset int, q st
 			" OR status ILIKE " + sp + " "
 	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, vendor_id, title, start_date, end_date, value, currency, status, committed_volume
+		SELECT id, COALESCE(doc_no, ''), vendor_id, title, start_date, end_date, value, currency, status, committed_volume, notes
 		FROM contracts `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
 		return nil, err
@@ -173,7 +211,7 @@ func (p *Procurement) ListContracts(ctx context.Context, limit, offset int, q st
 	for rows.Next() {
 		var ct models.Contract
 		var sd, ed *time.Time
-		if err := rows.Scan(&ct.ID, &ct.VendorID, &ct.Title, &sd, &ed, &ct.Value, &ct.Currency, &ct.Status, &ct.CommittedVolume); err != nil {
+		if err := rows.Scan(&ct.ID, &ct.DocNo, &ct.VendorID, &ct.Title, &sd, &ed, &ct.Value, &ct.Currency, &ct.Status, &ct.CommittedVolume, &ct.Notes); err != nil {
 			return nil, err
 		}
 		ct.StartDate = dayStr(sd)
@@ -193,7 +231,7 @@ func (p *Procurement) ListPayments(ctx context.Context, limit, offset int, q str
 			" OR COALESCE(invoice_id::text,'') ILIKE " + sp + " OR status ILIKE " + sp + " "
 	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, invoice_id, vendor_id, amount, currency, pay_date, method, reference, status, initiated_by
+		SELECT id, reference, invoice_id, vendor_id, amount, currency, pay_date, method, reference, status, initiated_by
 		FROM payments `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
 		return nil, err
@@ -203,7 +241,7 @@ func (p *Procurement) ListPayments(ctx context.Context, limit, offset int, q str
 	for rows.Next() {
 		var pm models.Payment
 		var pd *time.Time
-		if err := rows.Scan(&pm.ID, &pm.InvoiceID, &pm.VendorID, &pm.Amount, &pm.Currency, &pd,
+		if err := rows.Scan(&pm.ID, &pm.DocNo, &pm.InvoiceID, &pm.VendorID, &pm.Amount, &pm.Currency, &pd,
 			&pm.Method, &pm.Reference, &pm.Status, &pm.InitiatedBy); err != nil {
 			return nil, err
 		}

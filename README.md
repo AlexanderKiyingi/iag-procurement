@@ -46,6 +46,18 @@ Requires `platform_user_id` on the vendor row (set during supplier invite/onboar
 - **Envelope picking for imported requests** (fleet, PM, operations, contracts): open envelopes for the dept only, never a future month; this month's finance (`FIN:…`) envelope on the requested account (or `PROCUREMENT_DEFAULT_BUDGET_ACCOUNT`), then an earlier one on that account, then this month's on any account, then legacy envelopes; ties go to the most headroom. Then `PROCUREMENT_DEFAULT_BUDGET_ID` if it names an open envelope.
 - **Three-way match.** New invoices get a `matchStatus` of `No PO` / `Pending GRN` / `Matched` / `Amount variance` from the linked PO and goods receipt.
 
+### Approval matrices are data
+
+Nothing about who approves is hardcoded; all of it lives in tables an administrator edits at runtime (perm `procurement.manage_approval_chains`):
+
+| What | Table | Read | Edit |
+|------|-------|------|------|
+| Desk chains (desks, order, role patterns, amount thresholds, required perm, project scoping, skippable) | `requisition_approval_desks` | `GET /admin/approval-chains`, `GET /approval-chains/:chain` | `PUT`/`DELETE /admin/approval-chains/:chain`, `POST /admin/approval-chains/reload` |
+| Requisition amount tiers | `requisition_approval_tiers` | `GET /requisitions/approval-tiers` | `PUT /admin/approval-tiers/requisition` |
+| Purchase-order amount tiers | `purchase_order_approval_tiers` | `GET /purchase-orders/approval-tiers` | `PUT /admin/approval-tiers/purchase-order` |
+
+Tier bodies are `{tiers: [{label, minAmount, requiredPerm}]}`; tiers are renumbered by lower bound, the first must start at 0, and each ceiling is derived from the next floor. The PO approve/reject route accepts any permission named in the PO tier table. One rule is fixed on purpose: a desk that engages from an amount threshold (`min_amount > 0`) can never be skipped, whatever it is called. A permission named in a tier must also exist in, and be granted through, the auth service.
+
 ### Period close
 
 Open encumbrances are resolved at period end via `POST /api/v1/admin/budgets/close-period` (perm `procurement.manage_budget_period`) with `{policy: "lapse"|"carry", period?, budgetId?}` — `lapse` releases `pre_committed`+`committed` back to `remaining`; `carry` keeps them on the closed envelope and **adds** its unreserved headroom to the next period's envelope as `carried_in` (finance plan updates then set `allocated = plan + carried_in`, so neither overwrites the other). Both emit `procurement.budget.commitment_changed` for every envelope touched. Closed envelopes accept no new reservations. The same runs automatically as a daily job when `PROCUREMENT_PERIOD_CLOSE_ENABLED=true` (closing budgets past `period_end`).

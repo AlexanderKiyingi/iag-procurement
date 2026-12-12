@@ -12,6 +12,7 @@ import (
 	"github.com/segmentio/kafka-go"
 
 	"iag-procurement/backend/internal/events"
+	"iag-procurement/backend/internal/models"
 	"iag-procurement/backend/internal/repo"
 	"iag-procurement/backend/internal/signals"
 )
@@ -247,17 +248,24 @@ func (c *Commercial) handleGovRequisitionApproved(ctx context.Context, evt Platf
 	dept := strings.TrimSpace(data.Department)
 	budgetID, err := c.procurement.ResolveBudgetForDept(ctx, dept)
 	if errors.Is(err, repo.ErrNoBudget) {
-		// Permanent: retrying cannot create a budget. Dropped with the reason.
-		log.Printf("procurement: dropping request for dept %q: %v", dept, err)
-		return nil
+		// Imported without a budget rather than dropped: approval is then
+		// refused by the budget gate, and contract-management still receives
+		// an outcome (a rejection) instead of silence.
+		log.Printf("procurement: governance requisition %s for dept %q has no open budget; importing unbudgeted", key, dept)
+		budgetID, err = "", nil
 	}
 	if err != nil {
 		return err
 	}
-	row, err := c.procurement.ImportPMRequisition(
-		ctx, key, "", title, dept, "", "Medium", "Approved",
-		data.Estimate, "UGX", budgetID, strings.TrimSpace(data.Supplier), "", evt.ID,
-	)
+	// D3: contract-management's approval is context, not authority. The
+	// requisition lands Pending Approval and runs procurement's own approval,
+	// which is what books the pre-commit.
+	row, err := c.procurement.ImportPMRequisition(ctx, repo.PMImport{
+		PMID: key, Kind: repo.PMKindGovernance, Title: title, Dept: dept,
+		Priority: "Medium", Status: "Pending Approval", Total: data.Estimate, Currency: "UGX",
+		BudgetID: budgetID, Payee: strings.TrimSpace(data.Supplier), SourceEventID: evt.ID,
+		Upstream: &models.UpstreamApproval{System: "contract-management", Ref: key, ApprovedAt: strings.TrimSpace(evt.Time)},
+	})
 	if errors.Is(err, repo.ErrPMRequisitionExists) {
 		return c.procurement.MarkEventProcessed(ctx, evt.ID)
 	}
@@ -314,22 +322,22 @@ func (c *Commercial) handlePMPurchaseRequisition(ctx context.Context, evt Platfo
 		return err
 	}
 
-	row, err := c.procurement.ImportPMRequisition(
-		ctx,
-		pmID,
-		strings.TrimSpace(data.WorkspaceOwnerUserID),
-		title,
-		dept,
-		strings.TrimSpace(data.Requester),
-		mapPMUrgency(data.Priority),
-		mapPMStatus(data.Status),
-		total,
-		strings.TrimSpace(data.Currency),
-		budgetID,
-		"", // a material request has no payee
-		strings.TrimSpace(data.Justification),
-		evt.ID,
-	)
+	row, err := c.procurement.ImportPMRequisition(ctx, repo.PMImport{
+		PMID:          pmID,
+		OwnerUserID:   strings.TrimSpace(data.WorkspaceOwnerUserID),
+		Kind:          repo.PMKindPurchase,
+		Upstream:      pmUpstream(data.Status, pmID, evt.Time),
+		Title:         title,
+		Dept:          dept,
+		Requester:     strings.TrimSpace(data.Requester),
+		Priority:      mapPMUrgency(data.Priority),
+		Status:        mapPMStatus(data.Status),
+		Total:         total,
+		Currency:      strings.TrimSpace(data.Currency),
+		BudgetID:      budgetID,
+		Justification: strings.TrimSpace(data.Justification), // a material request has no payee
+		SourceEventID: evt.ID,
+	})
 	if errors.Is(err, repo.ErrPMRequisitionExists) {
 		return c.procurement.MarkEventProcessed(ctx, evt.ID) // already imported
 	}
@@ -383,22 +391,23 @@ func (c *Commercial) handlePMRequisition(ctx context.Context, evt PlatformEvent)
 		return err
 	}
 
-	row, err := c.procurement.ImportPMRequisition(
-		ctx,
-		pmID,
-		strings.TrimSpace(data.WorkspaceOwnerUserID),
-		title,
-		dept,
-		strings.TrimSpace(data.RequestedBy),
-		mapPMUrgency(data.Urgency),
-		mapPMStatus(data.Status),
-		total,
-		strings.TrimSpace(data.Currency),
-		budgetID,
-		strings.TrimSpace(data.Payee),
-		strings.TrimSpace(data.Justification),
-		evt.ID,
-	)
+	row, err := c.procurement.ImportPMRequisition(ctx, repo.PMImport{
+		PMID:          pmID,
+		OwnerUserID:   strings.TrimSpace(data.WorkspaceOwnerUserID),
+		Kind:          repo.PMKindCash,
+		Upstream:      pmUpstream(data.Status, pmID, evt.Time),
+		Title:         title,
+		Dept:          dept,
+		Requester:     strings.TrimSpace(data.RequestedBy),
+		Priority:      mapPMUrgency(data.Urgency),
+		Status:        mapPMStatus(data.Status),
+		Total:         total,
+		Currency:      strings.TrimSpace(data.Currency),
+		BudgetID:      budgetID,
+		Payee:         strings.TrimSpace(data.Payee),
+		Justification: strings.TrimSpace(data.Justification),
+		SourceEventID: evt.ID,
+	})
 	if errors.Is(err, repo.ErrPMRequisitionExists) {
 		return c.procurement.MarkEventProcessed(ctx, evt.ID)
 	}
@@ -425,15 +434,25 @@ func mapPMUrgency(u string) string {
 	}
 }
 
+// mapPMStatus maps a PM status onto the status the import lands in. An upstream
+// "approved" lands Pending Approval (decision D3): procurement re-approves,
+// which is what books the budget pre-commit; pmUpstream records the PM
+// approval as context.
 func mapPMStatus(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "approved":
-		return "Approved"
 	case "draft":
 		return "Draft"
 	default:
 		return "Pending Approval"
 	}
+}
+
+// pmUpstream records a PM-side approval, or nil when PM had not approved.
+func pmUpstream(status, pmID, at string) *models.UpstreamApproval {
+	if !strings.EqualFold(strings.TrimSpace(status), "approved") {
+		return nil
+	}
+	return &models.UpstreamApproval{System: "project-management", Ref: pmID, ApprovedAt: strings.TrimSpace(at)}
 }
 
 func ParseBrokers(raw string) []string {

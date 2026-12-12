@@ -92,6 +92,11 @@ type paymentMadeData struct {
 	Amount      string `json:"amount"`
 	Currency    string `json:"currency"`
 	PaymentRef  string `json:"paymentRef"`
+	// VendorRef is the procurement vendor id procurement sent on
+	// invoice.received; PartyID the shared party key. Either disambiguates
+	// supplier invoice numbers that repeat across vendors.
+	VendorRef string `json:"vendorRef"`
+	PartyID   string `json:"partyId"`
 }
 
 type budgetUpsertedData struct {
@@ -146,7 +151,14 @@ func (c *Finance) handlePaymentMade(ctx context.Context, env financeEnvelope) er
 	}
 	amount, _ := strconv.ParseFloat(strings.TrimSpace(d.Amount), 64)
 
-	if err := c.repo.RecordVendorPayment(ctx, invoiceRef, strings.TrimSpace(d.PaymentRef), amount, strings.TrimSpace(d.Currency), "", nil); err != nil {
+	if err := c.repo.RecordVendorPayment(ctx, repo.VendorPayment{
+		DocumentRef: invoiceRef,
+		VendorRef:   strings.TrimSpace(d.VendorRef),
+		PartyID:     strings.TrimSpace(d.PartyID),
+		PaymentRef:  strings.TrimSpace(d.PaymentRef),
+		Amount:      amount,
+		Currency:    strings.TrimSpace(d.Currency),
+	}); err != nil {
 		return err
 	}
 	log.Printf("procurement: reflected finance payment ref=%s for invoice=%s", strings.TrimSpace(d.PaymentRef), invoiceRef)

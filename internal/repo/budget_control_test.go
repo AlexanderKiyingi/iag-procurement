@@ -103,11 +103,12 @@ func TestRequisitionFXIsFrozenAtApproval(t *testing.T) {
 	pool, p := budgetControlPool(t)
 	ctx := context.Background()
 	cur := "X" + strings.ToUpper(uuid.NewString()[:7]) // unique fake currency per run
-	budgetID := insertFINEnvelope(t, pool, uuid.NewString(), monthOffset(0), "5000", "FX"+uuid.NewString()[:6], 1_000_000, false)
+	fxDept := "FX" + uuid.NewString()[:6]
+	budgetID := insertFINEnvelope(t, pool, uuid.NewString(), monthOffset(0), "5000", fxDept, 1_000_000, false)
 	requester, approver := "req-"+uuid.NewString(), "app-"+uuid.NewString()
 	all := func(string) bool { return true }
 
-	req, err := p.CreateRequisition(ctx, "FX req", "Ops", requester, "Medium", "", nil, 10, cur, budgetID, "", requester)
+	req, err := p.CreateRequisition(ctx, "FX req", fxDept, requester, "Medium", "", nil, 10, cur, budgetID, "", requester)
 	if err != nil {
 		t.Fatalf("requisition: %v", err)
 	}

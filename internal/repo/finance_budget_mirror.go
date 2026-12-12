@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"iag-procurement/backend/internal/events"
 	"iag-procurement/backend/internal/models"
 )
 
@@ -107,6 +108,9 @@ func (p *Procurement) UpsertBudgetFromFinance(ctx context.Context, line FinanceP
 	if err := p.enqueueBudgetCommitmentSnapshot(ctx, tx, id); err != nil {
 		return nil, err
 	}
+	if err := p.flagOvercommitment(ctx, tx, id); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -116,4 +120,47 @@ func (p *Procurement) UpsertBudgetFromFinance(ctx context.Context, line FinanceP
 		PreCommitted: pre, Committed: committed, Spent: spent,
 		Remaining: allocated - pre - committed - spent, Dept: dept,
 	}, nil
+}
+
+// flagOvercommitment raises a budget.overcommitted alert when an envelope's
+// allocation is below what is already reserved against it (pre-committed +
+// committed + spent) — finance cut a plan line under live commitments. Nothing
+// is released; the alert (in-app notification plus
+// procurement.budget.overcommitted on the outbox) tells budget owners to act.
+func (p *Procurement) flagOvercommitment(ctx context.Context, tx pgx.Tx, budgetID string) error {
+	var s events.BudgetCommitmentSnapshot
+	s.BudgetID = budgetID
+	err := tx.QueryRow(ctx, `
+		SELECT code, period, COALESCE(dept, ''), account_code, entity_id, allocated, pre_committed, committed, spent
+		FROM budgets WHERE id = $1`, budgetID,
+	).Scan(&s.Code, &s.Period, &s.Dept, &s.AccountCode, &s.EntityID, &s.Allocated, &s.PreCommitted, &s.Committed, &s.Spent)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	reserved := s.PreCommitted + s.Committed + s.Spent
+	shortfall := reserved - s.Allocated
+	if shortfall <= 0.005 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO notifications (event_type, title, body, severity)
+		VALUES ($1, $2, $3, 'critical')`,
+		events.TypeBudgetOvercommitted,
+		fmt.Sprintf("Budget over-committed: %s", s.Code),
+		fmt.Sprintf("Envelope %s (%s, dept %s) is now allocated %.2f but %.2f is already reserved (pre-committed %.2f, committed %.2f, spent %.2f): short by %.2f.",
+			s.Code, s.Period, s.Dept, s.Allocated, reserved, s.PreCommitted, s.Committed, s.Spent, shortfall),
+	); err != nil {
+		return err
+	}
+	if p.outbox == nil {
+		return nil
+	}
+	key, payload, err := events.BuildBudgetOvercommitted(s, shortfall)
+	if err != nil {
+		return err
+	}
+	return p.outbox.EnqueueTx(ctx, tx, events.TypeBudgetOvercommitted, key, payload)
 }
