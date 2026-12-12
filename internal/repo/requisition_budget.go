@@ -106,13 +106,21 @@ func assertRequisitionOrderable(ctx context.Context, tx pgx.Tx, reqID string) er
 	if reqID == "" {
 		return nil
 	}
-	var status string
-	err := tx.QueryRow(ctx, `SELECT status FROM requisitions WHERE id::text = $1`, reqID).Scan(&status)
+	var status, contractNo string
+	var converted bool
+	err := tx.QueryRow(ctx, `
+		SELECT status, cm_converted_at IS NOT NULL, COALESCE(cm_contract_number, cm_contract_id, '')
+		FROM requisitions WHERE id::text = $1`, reqID).Scan(&status, &converted, &contractNo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("%w: requisition %s does not exist", ErrInvalidArgument, reqID)
 	}
 	if err != nil {
 		return err
+	}
+	if converted {
+		// Contract-management converted it into a contract: buying it here
+		// as well would commit the same spend twice.
+		return fmt.Errorf("%w: requisition %s was converted into contract %s in contract management; buy against that contract", ErrConflict, reqID, contractNo)
 	}
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "approved", "ordered":

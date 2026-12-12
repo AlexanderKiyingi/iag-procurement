@@ -163,20 +163,25 @@ func attachRequisitionAssignments(ctx context.Context, q querier, rs []*models.R
 		byID[r.ID] = append(byID[r.ID], r)
 	}
 	rows, err := q.Query(ctx, `
-		SELECT id::text, COALESCE(buyer, ''), COALESCE(next_action, ''), next_action_due, COALESCE(plan_item_id::text, '')
+		SELECT id::text, COALESCE(buyer, ''), COALESCE(next_action, ''), next_action_due, COALESCE(plan_item_id::text, ''),
+		       pm_project_id, COALESCE(cm_contract_id, ''), COALESCE(cm_contract_number, ''), cm_converted_at
 		FROM requisitions WHERE id = ANY($1::text[]::uuid[])`, ids)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, buyer, next, planItem string
-		var due *time.Time
-		if err := rows.Scan(&id, &buyer, &next, &due, &planItem); err != nil {
+		var id, buyer, next, planItem, project, contractID, contractNo string
+		var due, converted *time.Time
+		if err := rows.Scan(&id, &buyer, &next, &due, &planItem, &project, &contractID, &contractNo, &converted); err != nil {
 			return err
 		}
 		for _, r := range byID[id] {
 			r.Buyer, r.NextAction, r.NextActionDue, r.PlanItemID = buyer, next, dayStr(due), planItem
+			r.PMProjectID, r.ContractID, r.ContractNumber = project, contractID, contractNo
+			if converted != nil {
+				r.ConvertedToContractAt = converted.UTC().Format(time.RFC3339)
+			}
 		}
 	}
 	return rows.Err()

@@ -35,6 +35,11 @@ const pmPurchaseRequisitionSubmitted = "pm.purchase_requisition.submitted"
 // requisition completes its approval chain — procurement imports it for sourcing.
 const govRequisitionApproved = "contracts.requisition.approved"
 
+// govRequisitionConverted is emitted when contract-management converts that
+// requisition into a contract; the imported request records the contract and
+// can no longer be ordered here.
+const govRequisitionConverted = "contracts.requisition.converted"
+
 // maxHandleAttempts bounds in-process retries before a message is parked in the
 // DLQ so a poison message can't block the partition forever.
 const maxHandleAttempts = 5
@@ -207,6 +212,8 @@ func (c *Commercial) handleMessage(ctx context.Context, payload []byte) error {
 		return c.handlePMPurchaseRequisition(ctx, evt)
 	case govRequisitionApproved:
 		return c.handleGovRequisitionApproved(ctx, evt)
+	case govRequisitionConverted:
+		return c.handleGovRequisitionConverted(ctx, evt)
 	default:
 		return nil
 	}
@@ -221,6 +228,56 @@ type govRequisitionData struct {
 	ProcurementMethod string  `json:"procurementMethod"`
 	BudgetCode        string  `json:"budgetCode"`
 	Department        string  `json:"department"`
+	PMProjectID       string  `json:"pmProjectId"`
+}
+
+type govConversionData struct {
+	RequisitionID  string `json:"requisitionId"`
+	No             string `json:"no"`
+	ContractID     string `json:"contractId"`
+	ContractNumber string `json:"contractNumber"`
+	PMProjectID    string `json:"pmProjectId"`
+}
+
+// handleGovRequisitionConverted records the contract an imported governance
+// requisition became. A requisition procurement never imported (dropped, or
+// approved before the import existed) has nothing to mark and is skipped.
+func (c *Commercial) handleGovRequisitionConverted(ctx context.Context, evt PlatformEvent) error {
+	if evt.ID != "" {
+		if done, err := c.procurement.IsEventProcessed(ctx, evt.ID); err != nil {
+			return err
+		} else if done {
+			return nil
+		}
+	}
+	var data govConversionData
+	if err := json.Unmarshal(evt.Data, &data); err != nil {
+		return err
+	}
+	key := strings.TrimSpace(data.No)
+	if key == "" {
+		key = strings.TrimSpace(data.RequisitionID)
+	}
+	if key == "" || (strings.TrimSpace(data.ContractID) == "" && strings.TrimSpace(data.ContractNumber) == "") {
+		return c.procurement.MarkEventProcessed(ctx, evt.ID) // malformed but not retryable
+	}
+	at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(evt.Time))
+	if err != nil {
+		at = time.Now().UTC()
+	}
+	id, err := c.procurement.RecordGovernanceConversion(ctx, repo.GovernanceConversion{
+		RequisitionRef: key, ContractID: data.ContractID, ContractNumber: data.ContractNumber,
+		PMProjectID: data.PMProjectID, At: at,
+	})
+	if errors.Is(err, repo.ErrNotFound) {
+		log.Printf("procurement: governance requisition %s converted to contract %s but was never imported; skipping", key, data.ContractNumber)
+		return c.procurement.MarkEventProcessed(ctx, evt.ID)
+	}
+	if err != nil {
+		return err
+	}
+	log.Printf("procurement: request %s (governance %s) converted to contract %s", id, key, data.ContractNumber)
+	return c.procurement.MarkEventProcessed(ctx, evt.ID)
 }
 
 // handleGovRequisitionApproved imports an approved contract-management governance
@@ -264,7 +321,8 @@ func (c *Commercial) handleGovRequisitionApproved(ctx context.Context, evt Platf
 		PMID: key, Kind: repo.PMKindGovernance, Title: title, Dept: dept,
 		Priority: "Medium", Status: "Pending Approval", Total: data.Estimate, Currency: "UGX",
 		BudgetID: budgetID, Payee: strings.TrimSpace(data.Supplier), SourceEventID: evt.ID,
-		Upstream: &models.UpstreamApproval{System: "contract-management", Ref: key, ApprovedAt: strings.TrimSpace(evt.Time)},
+		PMProjectID: strings.TrimSpace(data.PMProjectID),
+		Upstream:    &models.UpstreamApproval{System: "contract-management", Ref: key, ApprovedAt: strings.TrimSpace(evt.Time)},
 	})
 	if errors.Is(err, repo.ErrPMRequisitionExists) {
 		return c.procurement.MarkEventProcessed(ctx, evt.ID)
