@@ -329,7 +329,8 @@ func TestReportsSummaryAggregatesAndYearFilter(t *testing.T) {
 	k := s.KPIs
 	// Forward requisitions: approved×2, pending, ordered = 4; one has a 2-vendor RFQ.
 	if !near(k.CompetitiveRate, 0.25) || !near(k.InvoiceExceptionRate, 0.5) || k.OverdueOrders != 1 ||
-		!near(k.AvgOpenRequisitionAgeDays, 10) || k.ContractsEndingIn60Days != 1 {
+		!near(k.AvgOpenRequisitionAgeDays, 10) || k.ContractsEndingIn60Days != 1 ||
+		k.PlannedRequisitions != 0 || k.UnplannedRequisitions != 4 {
 		t.Fatalf("kpis = %+v", k)
 	}
 
