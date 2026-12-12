@@ -64,6 +64,10 @@ Tier bodies are `{tiers: [{label, minAmount, requiredPerm}]}`; tiers are renumbe
 
 Open encumbrances are resolved at period end via `POST /api/v1/admin/budgets/close-period` (perm `procurement.manage_budget_period`) with `{policy: "lapse"|"carry", period?, budgetId?}` — `lapse` releases `pre_committed`+`committed` back to `remaining`; `carry` keeps them on the closed envelope and **adds** its unreserved headroom to the next period's envelope as `carried_in` (finance plan updates then set `allocated = plan + carried_in`, so neither overwrites the other). Both emit `procurement.budget.commitment_changed` for every envelope touched. Closed envelopes accept no new reservations. The same runs automatically as a daily job when `PROCUREMENT_PERIOD_CLOSE_ENABLED=true` (closing budgets past `period_end`).
 
+### Requisition lines
+
+A requisition may list what it asks for: `lines: [{itemId?, description, qty, uom, estUnitPrice}]` on create and PATCH (`[]` clears, omitted leaves them). A catalogue item fills a blank description and unit. When any line carries an estimated price, the requisition's `total` is Σ qty × estUnitPrice, so the budget check and pre-commit see the lines' sum. After approval the lines are frozen like the total (`409`); sending them back unchanged is not an edit. Reads return `lines` (with `estTotal`). An RFQ raised from the requisition without lines of its own copies them.
+
 ### Budget planning (advisory)
 
 Each budget allocation carries a plan in three parts: **objectives** with **weekly activities** (annual work plan), **budget work lines** with twelve monthly quantities × unit cost (budget work plan), and **procurement plan items** per quarter (procurement plan). Optional advisory quarterly caps may total at most the allocation. Planning never reserves or moves budget money; the accrual rules above are unchanged.

@@ -164,6 +164,14 @@ func assertInvitable(ctx context.Context, tx pgx.Tx, ids []string) error {
 // RFQ gets one line describing the source requisition (requisitions carry no
 // lines of their own).
 func replaceRfqLines(ctx context.Context, tx pgx.Tx, rfqID string, lines []RfqLineInput, reqID string) error {
+	if len(lines) == 0 && reqID != "" {
+		// The requisition's own lines (migration 046), when it has them.
+		fromReq, err := requisitionRfqLines(ctx, tx, reqID)
+		if err != nil {
+			return err
+		}
+		lines = fromReq
+	}
 	if len(lines) == 0 {
 		var title string
 		if err := tx.QueryRow(ctx, `SELECT title FROM requisitions WHERE id::text = $1`, reqID).Scan(&title); err != nil && !errors.Is(err, pgx.ErrNoRows) {
