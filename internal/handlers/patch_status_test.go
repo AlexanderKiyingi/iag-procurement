@@ -80,12 +80,52 @@ func TestPatchRfqRejectsUnknownStatus(t *testing.T) {
 	if code != http.StatusBadRequest {
 		t.Fatalf("code = %d, want 400 (body %v)", code, out)
 	}
-	if out["error"] != "invalid status; allowed: draft, open, closed, awarded, cancelled" {
+	if out["error"] != "invalid status; allowed: draft, open, closed, cancelled" {
 		t.Fatalf("error = %v", out["error"])
 	}
-	for _, st := range []string{"draft", "open", "closed", "awarded", "cancelled", "Open", " Closed "} {
+	for _, st := range []string{"draft", "open", "closed", "cancelled", "Open", " Closed "} {
 		if !validRfqStatuses[strings.ToLower(strings.TrimSpace(st))] {
 			t.Errorf("%q should be an allowed RFQ status", st)
 		}
 	}
+}
+
+// Awarded is reachable only through POST /rfqs/:id/award, which raises the PO.
+func TestPatchRfqRefusesAwarded(t *testing.T) {
+	a := statusTestAPI()
+	r := gin.New()
+	r.PATCH("/rfqs/:id", a.patchRfq)
+	for _, st := range []string{"awarded", "Awarded", " AWARDED "} {
+		code, out := doPatch(t, r, "/rfqs/rfq-1", `{"status":"`+st+`"}`)
+		if code != http.StatusBadRequest || out["error"] != "use POST /rfqs/:id/award" {
+			t.Fatalf("status %q: code=%d body=%v, want 400 use POST /rfqs/:id/award", st, code, out)
+		}
+	}
+}
+
+// Only the manual PO moves pass the handler; approval and receipt statuses go
+// on to the repo, which refuses them unless they re-send the current status.
+func TestPatchPurchaseOrderStatusSet(t *testing.T) {
+	a := statusTestAPI()
+	r := gin.New()
+	r.PATCH("/purchase-orders/:id", a.patchPurchaseOrder)
+	for _, st := range []string{"ordered", "closed", "bogus"} {
+		code, out := doPatch(t, r, "/purchase-orders/po-1", `{"status":"`+st+`"}`)
+		if code != http.StatusBadRequest || out["error"] != "invalid status; allowed: Draft, Pending Approval, Cancelled" {
+			t.Fatalf("status %q: %d %v", st, code, out)
+		}
+	}
+}
+
+// The approval-chain routes coexist with /requisitions/:id/... in gin's tree.
+func TestApprovalChainRoutesRegister(t *testing.T) {
+	r := gin.New()
+	h := func(*gin.Context) {}
+	r.GET("/requisitions/approval-chains", h)
+	r.GET("/requisitions/approval-chains/:chain", h)
+	r.GET("/approval-chains/:chain", h)
+	r.GET("/requisitions/:id/desk", h)
+	r.GET("/purchase-orders/:id", h)
+	r.GET("/purchase-orders/:id/approval", h)
+	r.POST("/purchase-orders/:id/approve", h)
 }

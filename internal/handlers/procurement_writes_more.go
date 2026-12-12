@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"iag-procurement/backend/internal/models"
+	"iag-procurement/backend/internal/repo"
 )
 
 type postVendorBody struct {
@@ -110,11 +111,28 @@ func (a *API) postBudget(c *gin.Context) {
 	c.JSON(http.StatusCreated, row)
 }
 
+type rfqLineBody struct {
+	ItemID      string  `json:"itemId"`
+	Description string  `json:"description"`
+	Qty         float64 `json:"qty"`
+	UOM         string  `json:"uom"`
+}
+
+func rfqLineInputs(in []rfqLineBody) []repo.RfqLineInput {
+	out := make([]repo.RfqLineInput, 0, len(in))
+	for _, l := range in {
+		out = append(out, repo.RfqLineInput{ItemID: l.ItemID, Description: l.Description, Qty: l.Qty, UOM: l.UOM})
+	}
+	return out
+}
+
 type postRfqBody struct {
-	Title            string   `json:"title" binding:"required"`
-	DueDate          string   `json:"dueDate"`
-	InvitedVendorIDs []string `json:"invitedVendorIds"`
-	RequisitionID    string   `json:"requisitionId"` // optional: source requisition for traceability
+	Title            string        `json:"title" binding:"required"`
+	DueDate          string        `json:"dueDate"`
+	InvitedVendorIDs []string      `json:"invitedVendorIds"`
+	RequisitionID    string        `json:"requisitionId"` // required: an approved requisition
+	Lines            []rfqLineBody `json:"lines"`
+	Sealed           *bool         `json:"sealed"` // default true
 }
 
 func (a *API) postRfq(c *gin.Context) {
@@ -132,8 +150,10 @@ func (a *API) postRfq(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "dueDate must be YYYY-MM-DD"})
 		return
 	}
-	row, err := a.procurement.CreateRfq(c.Request.Context(),
-		strings.TrimSpace(body.Title), due, body.InvitedVendorIDs, strings.TrimSpace(body.RequisitionID), authActorEmail(c))
+	row, err := a.procurement.CreateRfq(c.Request.Context(), repo.RfqInput{
+		Title: body.Title, DueDate: due, Invited: body.InvitedVendorIDs, RequisitionID: body.RequisitionID,
+		Lines: rfqLineInputs(body.Lines), Sealed: body.Sealed,
+	}, authActorEmail(c))
 	if mapProcurementErr(c, err) {
 		return
 	}
@@ -199,6 +219,10 @@ type postInvoiceBody struct {
 	InvoiceNo          *string `json:"invoiceNo"`
 	VarianceResolution string  `json:"varianceResolution"`
 	DueDate            string  `json:"dueDate"`
+	// Migration 041: carried to finance on approval.
+	Quantity  *float64 `json:"quantity"`
+	VatAmount float64  `json:"vatAmount"`
+	TaxCode   string   `json:"taxCode"`
 }
 
 func (a *API) postInvoice(c *gin.Context) {
@@ -230,12 +254,13 @@ func (a *API) postInvoice(c *gin.Context) {
 	}
 	row, err := a.procurement.CreateInvoice(c.Request.Context(),
 		strings.TrimSpace(body.VendorID), poID, body.Amount, strings.TrimSpace(body.Currency),
-		idate, body.InvoiceNo, strings.TrimSpace(body.VarianceResolution), due, authActorEmail(c))
+		idate, body.InvoiceNo, strings.TrimSpace(body.VarianceResolution), due,
+		repo.InvoiceTax{Quantity: body.Quantity, VatAmount: body.VatAmount, TaxCode: body.TaxCode}, authActorEmail(c))
 	if mapProcurementErr(c, err) {
 		return
 	}
-	// invoice.received event (for iag-finance AP) is enqueued transactionally by
-	// the repo via the outbox; no post-commit emit here.
+	// invoice.received (finance AP) goes out on POST /invoices/:id/approve
+	// (decision D5), not here.
 	a.InvalidateSeedCache(c.Request.Context())
 	c.JSON(http.StatusCreated, row)
 }
@@ -249,6 +274,7 @@ type postContractBody struct {
 	Currency        string  `json:"currency"`
 	Status          string  `json:"status"`
 	CommittedVolume float64 `json:"committedVolume"`
+	Notes           string  `json:"notes"`
 }
 
 func (a *API) postContract(c *gin.Context) {
@@ -273,7 +299,7 @@ func (a *API) postContract(c *gin.Context) {
 	}
 	row, err := a.procurement.CreateContract(c.Request.Context(),
 		strings.TrimSpace(body.VendorID), strings.TrimSpace(body.Title), sd, ed, body.Value,
-		strings.TrimSpace(body.Currency), strings.TrimSpace(body.Status), body.CommittedVolume, authActorEmail(c))
+		strings.TrimSpace(body.Currency), strings.TrimSpace(body.Status), body.CommittedVolume, body.Notes, authActorEmail(c))
 	if mapProcurementErr(c, err) {
 		return
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 )
 
 // BudgetCloseFilter narrows which budgets a period-close affects. Zero value
@@ -92,7 +93,7 @@ func (p *Procurement) CloseBudgetPeriod(ctx context.Context, policy string, f Bu
 		}
 		type carryRow struct {
 			id, code, period, dept                   string
-			allocated, pre, committed, spent, remain float64
+			allocated, pre, committed, spent, remain decimal.Decimal
 		}
 		var list []carryRow
 		for rows.Next() {
@@ -138,8 +139,8 @@ func (p *Procurement) CloseBudgetPeriod(ctx context.Context, policy string, f Bu
 			}
 
 			// Headroom left after keeping the encumbrance on the closed row.
-			carry := r.allocated - r.pre - r.committed - r.spent
-			if carry <= 0.005 {
+			carry := r.allocated.Sub(r.pre).Sub(r.committed).Sub(r.spent)
+			if !carry.IsPositive() {
 				continue
 			}
 			periodEnd := periodEndArg(nextPeriod)
@@ -157,7 +158,7 @@ func (p *Procurement) CloseBudgetPeriod(ctx context.Context, policy string, f Bu
 				// The next period is already closed too; nowhere to carry into.
 				if _, err := tx.Exec(ctx, `INSERT INTO audit_entries (username, action, target, detail) VALUES ($1,$2,$3,$4)`,
 					auditUser, "budget.period.carry_skipped", r.id,
-					fmt.Sprintf("next envelope %s (%s) is closed; %.2f not carried", existingID, nextCode, carry),
+					fmt.Sprintf("next envelope %s (%s) is closed; %s not carried", existingID, nextCode, fmt2(carry)),
 				); err != nil {
 					return nil, err
 				}
@@ -192,7 +193,7 @@ func (p *Procurement) CloseBudgetPeriod(ctx context.Context, policy string, f Bu
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO audit_entries (username, action, target, detail) VALUES ($1,$2,$3,$4)`,
 				auditUser, "budget.period.carry", newID,
-				fmt.Sprintf("from=%s period=%s→%s carried_in+=%.2f", r.id, r.period, nextPeriod, carry),
+				fmt.Sprintf("from=%s period=%s→%s carried_in+=%s", r.id, r.period, nextPeriod, fmt2(carry)),
 			); err != nil {
 				return nil, err
 			}

@@ -173,6 +173,9 @@ type DeskRow struct {
 	// TerminalLabel is chain-level too: the status a finished request reads.
 	// Empty falls back to the last desk's passed status.
 	TerminalLabel string `json:"terminalLabel,omitempty"`
+	// Skippable lets a caller name this desk in desk/open's skip list. Never
+	// honoured for gm/ceo.
+	Skippable bool `json:"skippable"`
 }
 
 // ListDeskMatrix returns the desk matrix as editable rows.
@@ -180,7 +183,7 @@ func (p *Procurement) ListDeskMatrix(ctx context.Context) ([]DeskRow, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT chain_key, position, desk, label, role_patterns, min_amount,
 		       required_perm, action_label, status_label, scope_by, no_repeat_approver,
-		       terminal_label
+		       terminal_label, skippable
 		FROM requisition_approval_desks ORDER BY chain_key, position`)
 	if err != nil {
 		return nil, err
@@ -191,7 +194,7 @@ func (p *Procurement) ListDeskMatrix(ctx context.Context) ([]DeskRow, error) {
 		var r DeskRow
 		if err := rows.Scan(&r.ChainKey, &r.Position, &r.Desk, &r.Label, &r.RolePatterns,
 			&r.MinAmount, &r.RequiredPerm, &r.ActionLabel, &r.StatusLabel,
-			&r.ScopeBy, &r.NoRepeatApprover, &r.TerminalLabel); err != nil {
+			&r.ScopeBy, &r.NoRepeatApprover, &r.TerminalLabel, &r.Skippable); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -217,6 +220,12 @@ func (p *Procurement) ReplaceDeskChain(ctx context.Context, chainKey string, des
 		return nil, fmt.Errorf("%w: a chain needs at least one desk", ErrInvalidArgument)
 	}
 
+	for _, d := range desks {
+		if d.Skippable && amountBanded(d.MinAmount) {
+			return nil, fmt.Errorf("%w: desk %q engages from an amount threshold and can never be skippable",
+				ErrInvalidArgument, strings.TrimSpace(d.Desk))
+		}
+	}
 	candidate := make([]approvalchain.Desk, 0, len(desks))
 	for _, d := range desks {
 		candidate = append(candidate, approvalchain.Desk{
@@ -277,11 +286,11 @@ func (p *Procurement) ReplaceDeskChain(ctx context.Context, chainKey string, des
 			INSERT INTO requisition_approval_desks
 				(chain_key, position, desk, label, role_patterns, min_amount,
 				 required_perm, action_label, status_label, scope_by, no_repeat_approver,
-				 terminal_label)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+				 terminal_label, skippable)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 			chainKey, i+1, strings.TrimSpace(d.Desk), d.Label, d.RolePatterns,
 			d.MinAmount, d.RequiredPerm, d.ActionLabel, d.StatusLabel,
-			d.ScopeBy, d.NoRepeatApprover, terminal); err != nil {
+			d.ScopeBy, d.NoRepeatApprover, terminal, d.Skippable); err != nil {
 			return nil, err
 		}
 	}
@@ -466,7 +475,19 @@ func (p *Procurement) openDeskChainTx(
 		return approvalchain.State{}, fmt.Errorf("%w: requisition is already on a desk chain", ErrConflict)
 	}
 
+	if err := validateDeskSkips(ctx, tx, chainKey, skip); err != nil {
+		return approvalchain.State{}, err
+	}
+
 	scope, err := p.requisitionScope(ctx, tx, requisitionID)
+	if err != nil {
+		return approvalchain.State{}, err
+	}
+
+	// The chain's requester is the requisition's own requester, not whoever
+	// opened the chain: four-eyes compares approvers against it, so recording
+	// the opener let the real requester approve their own request.
+	requester, err = chainRequester(ctx, tx, requisitionID, requester)
 	if err != nil {
 		return approvalchain.State{}, err
 	}
@@ -601,12 +622,16 @@ func (p *Procurement) applyDeskTransition(
 	}
 
 	if outcome := terminalOutcome(after.Status); outcome != "" {
-		if err := p.applyBudgetCommitment(
-			ctx, tx, requisitionID, outcome, budgetCommitted, preReleased, req.BudgetID, req.Total); err != nil {
-			return approvalchain.State{}, err
+		// The stores path issues from stock: no money moves, so nothing is
+		// pre-committed (and nothing was, so a rejection releases nothing).
+		if after.ChainKey != ChainMaterialStores {
+			if err := p.applyBudgetCommitment(
+				ctx, tx, requisitionID, outcome, budgetCommitted, preReleased, req.BudgetID, money(req.Total)); err != nil {
+				return approvalchain.State{}, err
+			}
 		}
 		if err := p.enqueueRequisitionOutcome(
-			ctx, tx, outcome, requisitionID, pmReqID, pmOwner, lastActor(after), req.BudgetID); err != nil {
+			ctx, tx, outcome, requisitionID, pmReqID, pmOwner, lastActor(after), req.BudgetID, after.LastReason()); err != nil {
 			return approvalchain.State{}, err
 		}
 	}
@@ -985,4 +1010,111 @@ func mapChainErr(err error) error {
 	default:
 		return err
 	}
+}
+
+// amountBanded reports whether a desk engages only from an amount threshold
+// (min_amount > 0) — the senior sign-off desks, whatever the matrix names them.
+// Those can never be skipped by a caller: skipping one would let a large
+// request bypass the escalation its amount requires. The rule is read from the
+// desk's own data rather than from desk names, so renamed or added desks in an
+// admin-edited chain are covered too.
+func amountBanded(minAmount float64) bool { return minAmount > 0 }
+
+// validateDeskSkips refuses any skip that names a desk the chain does not mark
+// skippable (requisition_approval_desks.skippable), and any amount-banded desk
+// always.
+func validateDeskSkips(ctx context.Context, q querier, chainKey string, skip []approvalchain.DeskKey) error {
+	if len(skip) == 0 {
+		return nil
+	}
+	allowed, err := skippableDesks(ctx, q, chainKey)
+	if err != nil {
+		return err
+	}
+	ok := map[string]bool{}
+	for _, d := range allowed {
+		ok[d] = true
+	}
+	for _, k := range skip {
+		if !ok[string(k)] {
+			return fmt.Errorf("%w: desk %q cannot be skipped on chain %q", ErrInvalidArgument, string(k), chainKey)
+		}
+	}
+	return nil
+}
+
+// skippableDesks lists the desks of a chain a caller may skip.
+func skippableDesks(ctx context.Context, q querier, chainKey string) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		SELECT desk FROM requisition_approval_desks
+		WHERE chain_key = $1 AND skippable AND min_amount <= 0 ORDER BY position`, chainKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// SkippableDesks lists, per chain, the desks a caller may skip.
+func (p *Procurement) SkippableDesks(ctx context.Context) (map[string][]string, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT chain_key, desk FROM requisition_approval_desks
+		WHERE skippable AND min_amount <= 0 ORDER BY chain_key, position`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var c, d string
+		if err := rows.Scan(&c, &d); err != nil {
+			return nil, err
+		}
+		out[c] = append(out[c], d)
+	}
+	return out, rows.Err()
+}
+
+// chainRequester is the identity four-eyes is checked against: the
+// requisition's requester. A blank requester, or an imported one that is not an
+// email (PM sends display names), cannot be matched against an approver's
+// token, so it falls back to the opener — the procurement user who took the
+// import on, who then cannot approve it either.
+func chainRequester(ctx context.Context, tx pgx.Tx, requisitionID, opener string) (string, error) {
+	var requester, originSystem string
+	var pmReq *string
+	if err := tx.QueryRow(ctx, `
+		SELECT requester, origin_system, pm_requisition_id FROM requisitions WHERE id = $1`, requisitionID,
+	).Scan(&requester, &originSystem, &pmReq); err != nil {
+		return "", err
+	}
+	requester = strings.TrimSpace(requester)
+	imported := strings.TrimSpace(originSystem) != "" || (pmReq != nil && strings.TrimSpace(*pmReq) != "")
+	if requester == "" || (imported && !strings.Contains(requester, "@")) {
+		return strings.TrimSpace(opener), nil
+	}
+	return requester, nil
+}
+
+// IsImportedRequisition reports whether a requisition came from another
+// service (PM, governance, fleet, operations…). Its requester usually never
+// signs in to procurement, so procurement staff submit it to the desk chain on
+// their behalf.
+func (p *Procurement) IsImportedRequisition(ctx context.Context, id string) (bool, error) {
+	var imported bool
+	err := p.pool.QueryRow(ctx, `
+		SELECT origin_system <> '' OR COALESCE(pm_requisition_id, '') <> ''
+		FROM requisitions WHERE id::text = $1`, id).Scan(&imported)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return imported, err
 }

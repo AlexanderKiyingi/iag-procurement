@@ -7,19 +7,21 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 
+	"iag-procurement/backend/internal/events"
 	"iag-procurement/backend/internal/models"
 )
 
 // FinancePlanLine is one approved finance plan line from finance.budget.upserted.
 type FinancePlanLine struct {
-	Code     string  // stable FIN:{entity}:{period}:{account}:{cc} key
-	Period   string  // YYYY-MM
-	Amount   float64 // approved plan amount, base currency
-	Dept     string  // canonical cost-centre code
-	Account  string  // finance account code
-	EntityID string  // finance entity uuid
-	Version  int64   // finance budgets.version; 0 = sender predates versioning
+	Code     string          // stable FIN:{entity}:{period}:{account}:{cc} key
+	Period   string          // YYYY-MM
+	Amount   decimal.Decimal // approved plan amount, base currency (exact)
+	Dept     string          // canonical cost-centre code
+	Account  string          // finance account code
+	EntityID string          // finance entity uuid
+	Version  int64           // finance budgets.version; 0 = sender predates versioning
 }
 
 // ErrStaleFinanceBudget means the event's version is not newer than the one
@@ -48,7 +50,7 @@ func (p *Procurement) UpsertBudgetFromFinance(ctx context.Context, line FinanceP
 
 	var (
 		id                               string
-		pre, committed, spent, carriedIn float64
+		pre, committed, spent, carriedIn decimal.Decimal
 		storedVersion                    int64
 	)
 	err = tx.QueryRow(ctx, `
@@ -99,21 +101,67 @@ func (p *Procurement) UpsertBudgetFromFinance(ctx context.Context, line FinanceP
 		INSERT INTO audit_entries (username, action, target, detail)
 		VALUES ($1,$2,$3,$4)`,
 		"system:iag.finance", action, id,
-		fmt.Sprintf("finance mirror plan=%.2f carried_in=%.2f dept=%s account=%s period=%s v%d",
-			line.Amount, carriedIn, dept, line.Account, period, line.Version),
+		fmt.Sprintf("finance mirror plan=%s carried_in=%s dept=%s account=%s period=%s v%d",
+			fmt2(line.Amount), fmt2(carriedIn), dept, line.Account, period, line.Version),
 	); err != nil {
 		return nil, err
 	}
 	if err := p.enqueueBudgetCommitmentSnapshot(ctx, tx, id); err != nil {
 		return nil, err
 	}
+	if err := p.flagOvercommitment(ctx, tx, id); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	allocated := line.Amount + carriedIn
+	allocated := line.Amount.Add(carriedIn)
 	return &models.Budget{
-		ID: id, Code: code, Period: period, Allocated: allocated,
-		PreCommitted: pre, Committed: committed, Spent: spent,
-		Remaining: allocated - pre - committed - spent, Dept: dept,
+		ID: id, Code: code, Period: period, Allocated: moneyFloat(allocated),
+		PreCommitted: moneyFloat(pre), Committed: moneyFloat(committed), Spent: moneyFloat(spent),
+		Remaining: moneyFloat(allocated.Sub(pre).Sub(committed).Sub(spent)), Dept: dept,
 	}, nil
+}
+
+// flagOvercommitment raises a budget.overcommitted alert when an envelope's
+// allocation is below what is already reserved against it (pre-committed +
+// committed + spent) — finance cut a plan line under live commitments. Nothing
+// is released; the alert (in-app notification plus
+// procurement.budget.overcommitted on the outbox) tells budget owners to act.
+func (p *Procurement) flagOvercommitment(ctx context.Context, tx pgx.Tx, budgetID string) error {
+	var s events.BudgetCommitmentSnapshot
+	s.BudgetID = budgetID
+	err := tx.QueryRow(ctx, `
+		SELECT code, period, COALESCE(dept, ''), account_code, entity_id, allocated, pre_committed, committed, spent
+		FROM budgets WHERE id = $1`, budgetID,
+	).Scan(&s.Code, &s.Period, &s.Dept, &s.AccountCode, &s.EntityID, &s.Allocated, &s.PreCommitted, &s.Committed, &s.Spent)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	reserved := s.PreCommitted.Add(s.Committed).Add(s.Spent)
+	shortfall := reserved.Sub(s.Allocated)
+	if !shortfall.IsPositive() {
+		return nil
+	}
+	// In-app row plus a pending email to the department's budget-alert list,
+	// sent after commit by the same dispatcher as the threshold alerts.
+	if err := p.insertBudgetAlert(ctx, tx, events.TypeBudgetOvercommitted, budgetID, s.Dept,
+		fmt.Sprintf("Budget over-committed: %s", s.Code),
+		fmt.Sprintf("Envelope %s (%s, dept %s) is now allocated %s but %s is already reserved (pre-committed %s, committed %s, spent %s): short by %s.",
+			s.Code, s.Period, s.Dept, fmt2(s.Allocated), fmt2(reserved), fmt2(s.PreCommitted), fmt2(s.Committed), fmt2(s.Spent), fmt2(shortfall)),
+		"critical",
+	); err != nil {
+		return err
+	}
+	if p.outbox == nil {
+		return nil
+	}
+	key, payload, err := events.BuildBudgetOvercommitted(s, shortfall)
+	if err != nil {
+		return err
+	}
+	return p.outbox.EnqueueTx(ctx, tx, events.TypeBudgetOvercommitted, key, payload)
 }
