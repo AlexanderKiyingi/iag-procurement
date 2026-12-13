@@ -218,10 +218,13 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.DELETE("/budgets/:id", middleware.RequirePermission(rbac.DeleteBudget), a.deleteBudget)
 			// Rates gate budget conversion, so the budget-change grant owns them (no new code to fail closed).
 			mut.POST("/fx-rates", middleware.RequirePermission(rbac.ChangeBudget), a.postFXRate)
+			mut.DELETE("/fx-rates/:currency/:asOfDate", middleware.RequirePermission(rbac.ChangeBudget), a.deleteFXRate)
 			mut.POST("/rfqs", middleware.RequirePermission(rbac.AddRfq), a.postRfq)
 			mut.PATCH("/rfqs/:id", middleware.RequirePermission(rbac.ChangeRfq), a.patchRfq)
 			mut.DELETE("/rfqs/:id", middleware.RequirePermission(rbac.DeleteRfq), a.deleteRfq)
 			mut.POST("/rfqs/:id/quotes", middleware.RequirePermission(rbac.ChangeRfq), a.postRfqQuote)
+			mut.PATCH("/rfqs/:id/quotes/:quoteId", middleware.RequirePermission(rbac.ChangeRfq), a.patchRfqQuote)
+			mut.DELETE("/rfqs/:id/quotes/:quoteId", middleware.RequirePermission(rbac.ChangeRfq), a.deleteRfqQuote)
 			mut.POST("/rfqs/:id/award", middleware.RequirePermission(rbac.ChangeRfq), a.awardRfq)
 			mut.POST("/grns", middleware.RequirePermission(rbac.AddGrn), a.postGrn)
 			mut.PATCH("/grns/:id", middleware.RequirePermission(rbac.ChangeGrn), a.patchGrn)

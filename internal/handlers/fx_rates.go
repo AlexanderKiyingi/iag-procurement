@@ -58,3 +58,22 @@ func (a *API) postFXRate(c *gin.Context) {
 	}
 	c.JSON(http.StatusCreated, gin.H{"saved": true})
 }
+
+// deleteFXRate removes the rate for :currency on :asOfDate (YYYY-MM-DD);
+// ?base= defaults to the platform base. To correct a rate, POST it again for
+// the same date: that replaces it.
+func (a *API) deleteFXRate(c *gin.Context) {
+	if a.procurement == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
+		return
+	}
+	asOf, err := time.Parse("2006-01-02", strings.TrimSpace(c.Param("asOfDate")))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "asOfDate must be YYYY-MM-DD"})
+		return
+	}
+	if err := a.procurement.DeleteFXRate(c.Request.Context(), c.Param("currency"), c.Query("base"), asOf); mapProcurementErr(c, err) {
+		return
+	}
+	c.Status(http.StatusNoContent)
+}

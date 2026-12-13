@@ -551,6 +551,9 @@ func (p *Procurement) CreateRfqQuote(ctx context.Context, rfqID string, in Quote
 	if len(st.invited) > 0 && !st.invites(in.VendorID) {
 		return nil, fmt.Errorf("%w: vendor %s was not invited to RFQ %s", ErrInvalidArgument, in.VendorID, rfqID)
 	}
+	if err := assertNoBuyerQuote(ctx, tx, st.id, in.VendorID); err != nil {
+		return nil, err
+	}
 	id, _, err := p.saveQuote(ctx, tx, st, "", in, "buyer", auditUser)
 	if err != nil {
 		return nil, err
