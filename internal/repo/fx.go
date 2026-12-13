@@ -151,6 +151,29 @@ func (p *Procurement) UpsertFXRate(ctx context.Context, currency, base string, r
 	return err
 }
 
+// DeleteFXRate removes one stored rate. Documents already converted keep the
+// rate stamped on them (fx_rate_to_base), so only future lookups change.
+func (p *Procurement) DeleteFXRate(ctx context.Context, currency, base string, asOf time.Time) error {
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+	base = strings.ToUpper(strings.TrimSpace(base))
+	if base == "" {
+		base = BaseCurrency()
+	}
+	if currency == "" || asOf.IsZero() {
+		return fmt.Errorf("%w: currency and asOfDate are required", ErrInvalidArgument)
+	}
+	tag, err := p.pool.Exec(ctx, `
+		DELETE FROM fx_rates WHERE currency = $1 AND base_currency = $2 AND as_of_date = $3::date`,
+		currency, base, asOf.Format("2006-01-02"))
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // FXRate is one stored conversion rate.
 type FXRate struct {
 	Currency     string  `json:"currency"`

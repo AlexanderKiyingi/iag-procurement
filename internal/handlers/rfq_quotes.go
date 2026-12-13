@@ -217,3 +217,39 @@ func (a *API) PortalPutQuote(c *gin.Context) {
 	a.InvalidateSeedCache(c.Request.Context())
 	c.JSON(http.StatusOK, gin.H{"data": row})
 }
+
+// patchRfqQuote corrects a buyer-entered quote (same body as a new quote;
+// vendorId may be omitted and cannot change).
+func (a *API) patchRfqQuote(c *gin.Context) {
+	if a.procurement == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
+		return
+	}
+	var body postRfqQuoteBody
+	if err := bindJSONCoerced(c, &body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	row, err := a.procurement.UpdateRfqQuote(c.Request.Context(), strings.TrimSpace(c.Param("id")), strings.TrimSpace(c.Param("quoteId")), repo.QuoteInput{
+		VendorID: body.VendorID, Currency: body.Currency, Notes: body.Notes, Amount: body.Amount, Lines: quoteLineInputs(body.Lines),
+	}, authActorEmail(c))
+	if mapProcurementErr(c, err) {
+		return
+	}
+	c.JSON(http.StatusOK, row)
+}
+
+// deleteRfqQuote withdraws a buyer-entered quote. Optional ?reason= goes to
+// the audit trail.
+func (a *API) deleteRfqQuote(c *gin.Context) {
+	if a.procurement == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
+		return
+	}
+	err := a.procurement.WithdrawRfqQuote(c.Request.Context(), strings.TrimSpace(c.Param("id")), strings.TrimSpace(c.Param("quoteId")),
+		c.Query("reason"), authActorEmail(c))
+	if mapProcurementErr(c, err) {
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
