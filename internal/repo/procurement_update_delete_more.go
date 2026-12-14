@@ -126,6 +126,30 @@ func (p *Procurement) DeleteItem(ctx context.Context, id string, auditUser strin
 	}
 	defer tx.Rollback(ctx)
 
+	// Items are shared by SKU: the warehouse holds the same SKU, receipts
+	// match lines to it, low-stock alerts raise requisitions by it, and the
+	// fuel catalogue (SKUs FUEL-*) is what fleet's fuel requests buy. Only an
+	// item never ordered or received can go, and never a fuel catalogue item.
+	var sku, category string
+	var poLines, grnLines int
+	err = tx.QueryRow(ctx, `
+		SELECT i.sku, i.category,
+		       (SELECT count(*) FROM po_lines WHERE item_id = i.id),
+		       (SELECT count(*) FROM grn_lines WHERE item_id = i.id)
+		FROM items i WHERE i.id = $1 FOR UPDATE`, id).Scan(&sku, &category, &poLines, &grnLines)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(strings.ToUpper(sku), "FUEL-") {
+		return fmt.Errorf("%w: %s is part of the fuel catalogue that fleet's fuel requests buy; it cannot be deleted", ErrConflict, sku)
+	}
+	if poLines+grnLines > 0 {
+		return fmt.Errorf("%w: item %s is on %d purchase order line(s) and %d goods-received line(s); it cannot be deleted. Keep it, and stop ordering it", ErrConflict, sku, poLines, grnLines)
+	}
+
 	ct, err := tx.Exec(ctx, `DELETE FROM items WHERE id = $1`, id)
 	if err != nil {
 		return err
