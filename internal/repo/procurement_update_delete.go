@@ -79,11 +79,11 @@ func (p *Procurement) UpdateVendor(
 	var partyID string
 	var qcReasons []byte
 	if err := tx.QueryRow(ctx, `
-		SELECT id, name, logo, category, contact, email, phone, country, terms, rating, status, total_spend, open_pos, COALESCE(party_id::text,''),
+		SELECT id, code, name, logo, category, contact, email, phone, country, terms, rating, status, total_spend, open_pos, COALESCE(party_id::text,''),
 		       `+vendorQualityCols+`
 		FROM vendors WHERE id = $1`, id,
 	).Scan(append([]any{
-		&out.ID, &out.Name, &out.Logo, &out.Category, &out.Contact, &out.Email, &out.Phone, &out.Country, &out.Terms,
+		&out.ID, &out.Code, &out.Name, &out.Logo, &out.Category, &out.Contact, &out.Email, &out.Phone, &out.Country, &out.Terms,
 		&out.Rating, &out.Status, &out.TotalSpend, &out.OpenPOs, &partyID,
 	}, vendorQualityDest(&out, &qcReasons)...)...); err != nil {
 		return nil, err
