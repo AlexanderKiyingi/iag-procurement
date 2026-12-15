@@ -13,10 +13,17 @@ import (
 
 // ClientEventActions are the only actions a client may record. Anything else
 // is refused, so a client cannot forge entries that look like approvals.
+//
+// client.error is any other failure the frontend hit (a refused action, a
+// service or network error, a crashed page). client.notice is a message that
+// told the user what to fix (a required field, a missing permission). The
+// frontend no longer shows either as a popup; the Audit log is where they are read.
 var ClientEventActions = map[string]bool{
 	"client.save_failed":     true,
 	"client.load_failed":     true,
 	"client.legacy_disabled": true,
+	"client.error":           true,
+	"client.notice":          true,
 }
 
 const (
