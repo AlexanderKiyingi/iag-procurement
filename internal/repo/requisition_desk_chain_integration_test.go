@@ -366,6 +366,15 @@ func TestDeskQueueShowsOnlyWhatTheActorCanActOn(t *testing.T) {
 		}
 		for _, it := range items {
 			if it.RequisitionID == reqID {
+				// The queue carries the requisition's own number, so the
+				// frontend can show it instead of a built label.
+				var want string
+				if err := f.scan(ctx, &want, `SELECT doc_no FROM requisitions WHERE id = $1`, reqID); err != nil {
+					t.Fatalf("doc_no: %v", err)
+				}
+				if it.DocNo == "" || it.DocNo != want || !strings.HasPrefix(it.DocNo, "PR-2026-") {
+					t.Errorf("queue docNo = %q, want %q (PR-2026-…)", it.DocNo, want)
+				}
 				return true
 			}
 		}

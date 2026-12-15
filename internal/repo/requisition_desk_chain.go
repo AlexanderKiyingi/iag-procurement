@@ -775,14 +775,17 @@ func deskKeyStrings(keys []approvalchain.DeskKey) []string {
 
 // DeskQueueItem is one row of a desk queue.
 type DeskQueueItem struct {
-	RequisitionID string                 `json:"requisitionId"`
-	Title         string                 `json:"title"`
-	Dept          string                 `json:"dept"`
-	Requester     string                 `json:"requester"`
-	Total         float64                `json:"total"`
-	Currency      string                 `json:"currency"`
-	NeededBy      *time.Time             `json:"neededBy,omitempty"`
-	Progress      approvalchain.Progress `json:"progress"`
+	RequisitionID string `json:"requisitionId"`
+	// DocNo is the requisition's human-facing number (PR-2026-…). Empty only
+	// if the row predates migration 031 and 052 has not backfilled it yet.
+	DocNo     string                 `json:"docNo"`
+	Title     string                 `json:"title"`
+	Dept      string                 `json:"dept"`
+	Requester string                 `json:"requester"`
+	Total     float64                `json:"total"`
+	Currency  string                 `json:"currency"`
+	NeededBy  *time.Time             `json:"neededBy,omitempty"`
+	Progress  approvalchain.Progress `json:"progress"`
 }
 
 // DeskQueue lists the requisitions waiting on any desk this actor holds.
@@ -810,7 +813,7 @@ func (p *Procurement) DeskQueue(ctx context.Context, actor approvalchain.Actor) 
 	}
 
 	rows, err := p.pool.Query(ctx, `
-		SELECT s.requisition_id, r.title, r.dept, s.requester, r.total, r.currency, r.needed_by,
+		SELECT s.requisition_id, COALESCE(r.doc_no, ''), r.title, r.dept, s.requester, r.total, r.currency, r.needed_by,
 		       s.chain_key, s.status, s.desk, s.stage_index, s.amount, s.skip, s.scope
 		FROM requisition_approval_state s
 		JOIN requisitions r ON r.id = s.requisition_id
@@ -835,7 +838,7 @@ func (p *Procurement) DeskQueue(ctx context.Context, actor approvalchain.Actor) 
 			desk string
 			skip []string
 		)
-		if err := rows.Scan(&q.item.RequisitionID, &q.item.Title, &q.item.Dept, &q.item.Requester,
+		if err := rows.Scan(&q.item.RequisitionID, &q.item.DocNo, &q.item.Title, &q.item.Dept, &q.item.Requester,
 			&q.item.Total, &q.item.Currency, &q.item.NeededBy,
 			&q.state.ChainKey, &q.state.Status, &desk, &q.state.StageIndex, &q.state.Amount,
 			&skip, &q.state.Scope); err != nil {
