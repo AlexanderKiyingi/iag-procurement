@@ -5,7 +5,9 @@ import "encoding/json"
 // JSON field names match procurement-web/lib/types.ts (SeedData).
 
 type Vendor struct {
-	ID         string  `json:"id"`
+	ID string `json:"id"`
+	// Code is the readable vendor code (V-0001), migration 051.
+	Code       string  `json:"code"`
 	Name       string  `json:"name"`
 	Logo       string  `json:"logo"`
 	Category   string  `json:"category"`

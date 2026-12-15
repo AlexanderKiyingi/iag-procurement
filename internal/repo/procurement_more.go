@@ -53,12 +53,12 @@ func (p *Procurement) CreateVendor(ctx context.Context, name, logo, category, co
 	}
 	defer tx.Rollback(ctx)
 
-	var id string
+	var id, code string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO vendors (name, logo, category, contact, email, phone, country, terms, rating, status, total_spend, open_pos, party_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::uuid) RETURNING id`,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::uuid) RETURNING id, code`,
 		name, logo, category, contact, email, phone, country, terms, rating, status, 0, 0, partyID,
-	).Scan(&id); err != nil {
+	).Scan(&id, &code); err != nil {
 		return nil, err
 	}
 	if auditUser == "" {
@@ -81,7 +81,8 @@ func (p *Procurement) CreateVendor(ctx context.Context, name, logo, category, co
 		return nil, err
 	}
 	return &models.Vendor{
-		ID: id, Name: name, Logo: logo, Category: category, Contact: contact, Email: email,
+		Code: code,
+		ID:   id, Name: name, Logo: logo, Category: category, Contact: contact, Email: email,
 		Phone: phone, Country: country, Terms: terms, Rating: rating, Status: status,
 		TotalSpend: 0, OpenPOs: 0,
 	}, nil
