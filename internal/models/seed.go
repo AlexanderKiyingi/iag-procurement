@@ -363,6 +363,15 @@ type Contract struct {
 	// supplier agreement sits under (migration 049), empty when none.
 	CMContractID     string `json:"cmContractId"`
 	CMContractNumber string `json:"cmContractNumber"`
+	// Source is "contract-management" for a copy of a Contract Management
+	// contract (migration 053), "" for procurement's own. A copy's title,
+	// dates, value, currency and status are Contract Management's and
+	// read-only here; its supplier is matched, or picked here when none was.
+	Source string `json:"source"`
+	// CMContractor / CMPartyID: the contractor named in Contract Management,
+	// and its supplier party, on a copy.
+	CMContractor string `json:"cmContractor"`
+	CMPartyID    string `json:"cmPartyId"`
 	// POCount / OrderedTotal: purchase orders raised against this contract
 	// (rejected and cancelled ones left out), totals in the contract currency.
 	POCount      int     `json:"poCount"`

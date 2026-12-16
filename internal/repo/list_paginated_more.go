@@ -198,10 +198,11 @@ func (p *Procurement) ListContracts(ctx context.Context, limit, offset int, q st
 	where := ""
 	if sp != "" {
 		where = "WHERE id::text ILIKE " + sp + " OR title ILIKE " + sp + " OR COALESCE(vendor_id::text,'') ILIKE " + sp +
-			" OR status ILIKE " + sp + " "
+			" OR status ILIKE " + sp + " OR COALESCE(doc_no,'') ILIKE " + sp +
+			" OR cm_contract_number ILIKE " + sp + " OR cm_contractor ILIKE " + sp + " "
 	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, COALESCE(doc_no, ''), vendor_id, title, start_date, end_date, value, currency, status, committed_volume, notes
+		SELECT id, COALESCE(doc_no, ''), COALESCE(vendor_id::text, ''), title, start_date, end_date, value, currency, status, committed_volume, notes
 		FROM contracts `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
 		return nil, err
