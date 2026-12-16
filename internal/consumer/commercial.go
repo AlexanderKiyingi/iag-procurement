@@ -376,9 +376,10 @@ func (c *Commercial) handlePMPurchaseRequisition(ctx context.Context, evt Platfo
 	dept := strings.TrimSpace(data.Dept)
 	budgetID, err := c.procurement.ResolveBudgetForDept(ctx, dept)
 	if errors.Is(err, repo.ErrNoBudget) {
-		// Permanent: retrying cannot create a budget. Dropped with the reason.
-		log.Printf("procurement: dropping request for dept %q: %v", dept, err)
-		return nil
+		// Kept without a budget rather than dropped: procurement sets one
+		// before approval (approval refuses a requisition with none).
+		log.Printf("procurement: PM request for dept %q has no open budget; importing it unbudgeted", dept)
+		budgetID, err = "", nil
 	}
 	if err != nil {
 		return err
@@ -445,9 +446,10 @@ func (c *Commercial) handlePMRequisition(ctx context.Context, evt PlatformEvent)
 	dept := strings.TrimSpace(data.ForDept)
 	budgetID, err := c.procurement.ResolveBudgetForDept(ctx, dept)
 	if errors.Is(err, repo.ErrNoBudget) {
-		// Permanent: retrying cannot create a budget. Dropped with the reason.
-		log.Printf("procurement: dropping request for dept %q: %v", dept, err)
-		return nil
+		// Kept without a budget rather than dropped: procurement sets one
+		// before approval (approval refuses a requisition with none).
+		log.Printf("procurement: PM request for dept %q has no open budget; importing it unbudgeted", dept)
+		budgetID, err = "", nil
 	}
 	if err != nil {
 		return err

@@ -2,13 +2,16 @@ package rbac
 
 // Permission codes (Django-style dotted codenames).
 const (
-	ViewUser          = "auth.view_user"
-	ChangeUser        = "auth.change_user"
-	ViewGroup         = "auth.view_group"
-	ChangeGroup       = "auth.change_group"
-	ViewPermission    = "auth.view_permission"
-	ViewSeed          = "procurement.view_seed"
-	AddRequisition    = "procurement.add_requisition"
+	ViewUser       = "auth.view_user"
+	ChangeUser     = "auth.change_user"
+	ViewGroup      = "auth.view_group"
+	ChangeGroup    = "auth.change_group"
+	ViewPermission = "auth.view_permission"
+	ViewSeed       = "procurement.view_seed"
+	AddRequisition = "procurement.add_requisition"
+	// RequestPurchase lets a member of staff send a purchase request from
+	// their own department's app (POST /requests). It asks; it approves nothing.
+	RequestPurchase   = "procurement.request_purchase"
 	ChangeRequisition = "procurement.change_requisition"
 	DeleteRequisition = "procurement.delete_requisition"
 	// Tiered requisition approval. These gate the amount-band signatures on

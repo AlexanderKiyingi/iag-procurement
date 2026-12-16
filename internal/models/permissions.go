@@ -11,6 +11,7 @@ func PermissionDescriptors() []PermissionDescriptor {
 	return []PermissionDescriptor{
 		{Name: "procurement.view_seed", Description: "Read master / seed API payloads"},
 		{Name: "procurement.add_requisition", Description: "Create purchase requisitions"},
+		{Name: "procurement.request_purchase", Description: "Send purchase requests to procurement from another department's app"},
 		{Name: "procurement.change_requisition", Description: "Update purchase requisitions"},
 		{Name: "procurement.delete_requisition", Description: "Delete purchase requisitions"},
 		{Name: "procurement.approve_requisition_tier1", Description: "Approve requisitions at tier 1 (lowest amount band)"},

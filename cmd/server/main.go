@@ -269,6 +269,9 @@ func main() {
 			Brokers: cfg.KafkaBrokers,
 			GroupID: cfg.KafkaOperationsGroup,
 			Topic:   cfg.KafkaOperationsTopic,
+
+			LowStockRequisitions: cfg.LowStockRequisitions,
+			LowStockDept:         cfg.LowStockDept,
 		}, procurementRepo)
 		go func() {
 			if err := opsConsumer.Run(workerCtx); err != nil && workerCtx.Err() == nil {

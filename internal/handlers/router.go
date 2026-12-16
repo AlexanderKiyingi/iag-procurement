@@ -176,6 +176,11 @@ func (a *API) Mount(r *gin.Engine) {
 				plans.DELETE("/budgets/:id/plan/:kind/:entryId", write, a.deletePlanEntry)
 			}
 
+			// Purchase requests from staff in other departments' apps. Asking
+			// only: the requisition lands Pending Approval like any other.
+			sec.POST("/requests", middleware.RequirePermission(rbac.RequestPurchase), a.postPurchaseRequest)
+			sec.GET("/requests/mine", middleware.RequireAnyPermission(rbac.RequestPurchase, rbac.AddRequisition), a.listMyPurchaseRequests)
+
 			mut := sec.Group("")
 			mut.POST("/requisitions", middleware.RequirePermission(rbac.AddRequisition), a.postRequisition)
 			mut.PATCH("/requisitions/:id", middleware.RequirePermission(rbac.ChangeRequisition), a.patchRequisition)
