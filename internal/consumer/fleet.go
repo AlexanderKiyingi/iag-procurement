@@ -127,9 +127,10 @@ func (c *Fleet) handleFuelRequestApproved(ctx context.Context, eventID string, r
 	dept := strings.TrimSpace(d.Dept)
 	budgetID, err := c.repo.ResolveBudgetForDept(ctx, dept)
 	if errors.Is(err, repo.ErrNoBudget) {
-		// Permanent: retrying cannot create a budget. Dropped with the reason.
-		log.Printf("procurement: dropping request for dept %q: %v", dept, err)
-		return nil
+		// Kept without a budget rather than dropped: procurement sets one
+		// before approval (approval refuses a requisition with none).
+		log.Printf("procurement: fuel request %s for dept %q has no open budget; importing it unbudgeted", originRef, dept)
+		budgetID, err = "", nil
 	}
 	if err != nil {
 		return err

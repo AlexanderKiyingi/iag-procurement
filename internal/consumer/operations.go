@@ -7,6 +7,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/segmentio/kafka-go"
 
@@ -23,6 +24,13 @@ type OperationsConfig struct {
 	Brokers []string
 	GroupID string
 	Topic   string
+	// LowStockRequisitions turns each warehouse.stock.below_minimum report
+	// into a restock requisition (PROCUREMENT_LOW_STOCK_REQUISITIONS). Off,
+	// a report only writes an audit line, as before.
+	LowStockRequisitions bool
+	// LowStockDept is charged when the warehouse names no using department
+	// (PROCUREMENT_LOW_STOCK_DEPT).
+	LowStockDept string
 }
 
 type Operations struct {
@@ -102,7 +110,20 @@ func (c *Operations) handle(ctx context.Context, raw []byte) error {
 				return err
 			}
 		}
-		return c.repo.RecordLowStockSignal(ctx, data)
+		if err := c.repo.RecordLowStockSignal(ctx, data); err != nil {
+			return err
+		}
+		if !c.cfg.LowStockRequisitions {
+			return nil
+		}
+		row, created, err := c.repo.RaiseLowStockRequisition(ctx, repo.ParseLowStock(data), c.cfg.LowStockDept, env.ID, time.Now())
+		if err != nil {
+			return err
+		}
+		if created {
+			log.Printf("procurement: low stock raised restock requisition %s (%s)", row.DocNo, row.Title)
+		}
+		return nil
 	case procurementRequested:
 		return c.handleProcurementRequest(ctx, env.ID, env.Source, env.Data)
 	default:
@@ -135,9 +156,10 @@ func (c *Operations) handleProcurementRequest(ctx context.Context, eventID, sour
 	dept := strings.TrimSpace(d.Department)
 	budgetID, err := c.repo.ResolveBudgetForDept(ctx, dept)
 	if errors.Is(err, repo.ErrNoBudget) {
-		// Permanent: retrying cannot create a budget. Dropped with the reason.
-		log.Printf("procurement: dropping request for dept %q: %v", dept, err)
-		return nil
+		// Kept without a budget rather than dropped: procurement sets one
+		// before approval (approval refuses a requisition with none).
+		log.Printf("procurement: request %s/%s for dept %q has no open budget; importing it unbudgeted", originSystem, originRef, dept)
+		budgetID, err = "", nil
 	}
 	if err != nil {
 		return err

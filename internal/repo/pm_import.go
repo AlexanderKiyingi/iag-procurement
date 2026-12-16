@@ -103,12 +103,9 @@ func (p *Procurement) ImportPMRequisition(ctx context.Context, in PMImport) (*mo
 	if !strings.EqualFold(strings.TrimSpace(status), "draft") {
 		status = "Pending Approval"
 	}
-	// Governance imports may arrive with no budget: they are stored and
-	// approval refuses them (no envelope), so contract-management still hears an
-	// outcome. PM imports keep refusing, as before.
-	if strings.TrimSpace(budgetID) == "" && kind != PMKindGovernance {
-		return nil, ErrNoBudget
-	}
+	// Imports may arrive with no budget: they are stored and approval refuses
+	// them (no envelope) until procurement sets one, so no request is lost
+	// and the sender still hears an outcome.
 
 	docNo := newDocNo("PR-2026")
 	now := time.Now().UTC()
