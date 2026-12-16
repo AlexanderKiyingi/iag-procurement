@@ -214,6 +214,10 @@ func (c *Commercial) handleMessage(ctx context.Context, payload []byte) error {
 		return c.handleGovRequisitionApproved(ctx, evt)
 	case govRequisitionConverted:
 		return c.handleGovRequisitionConverted(ctx, evt)
+	case govContractSynced:
+		return c.handleGovContractSynced(ctx, evt)
+	case govContractRemoved:
+		return c.handleGovContractRemoved(ctx, evt)
 	default:
 		return nil
 	}

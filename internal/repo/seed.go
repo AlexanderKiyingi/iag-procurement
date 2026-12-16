@@ -290,7 +290,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 
 	{
 		rows, err := s.pool.Query(ctx, `
-		SELECT id, COALESCE(doc_no, ''), vendor_id, title, start_date, end_date, value, currency, status, committed_volume, notes FROM contracts ORDER BY id`)
+		SELECT id, COALESCE(doc_no, ''), COALESCE(vendor_id::text, ''), title, start_date, end_date, value, currency, status, committed_volume, notes FROM contracts ORDER BY id`)
 		if err != nil {
 			return nil, fmt.Errorf("contracts: %w", err)
 		}

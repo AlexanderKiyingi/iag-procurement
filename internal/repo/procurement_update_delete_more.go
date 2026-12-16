@@ -466,6 +466,25 @@ func (p *Procurement) UpdateContract(
 	}
 	defer tx.Rollback(ctx)
 
+	// A copy of a Contract Management contract keeps that service's terms:
+	// only its supplier, notes and committed volume are procurement's.
+	source, err := contractSource(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if source == SourceContractManagement {
+		// Clients save the whole record back, so the terms arrive unchanged
+		// on every edit; only a real change to one is refused.
+		changed, err := cmTermsChanged(ctx, tx, id, title, startDate, endDate, value, currency, status)
+		if err != nil {
+			return nil, err
+		}
+		if changed {
+			return nil, ErrContractOwnedByCM
+		}
+		title, startDate, endDate, value, currency, status = nil, nil, nil, nil, nil, nil
+	}
+
 	ct, err := tx.Exec(ctx, `
 		UPDATE contracts SET
 			vendor_id = COALESCE($2, vendor_id),
@@ -498,7 +517,7 @@ func (p *Procurement) UpdateContract(
 	var out models.Contract
 	var sd, ed *time.Time
 	if err := tx.QueryRow(ctx, `
-		SELECT id, COALESCE(doc_no, ''), vendor_id, title, start_date, end_date, value, currency, status, committed_volume, notes
+		SELECT id, COALESCE(doc_no, ''), COALESCE(vendor_id::text, ''), title, start_date, end_date, value, currency, status, committed_volume, notes
 		FROM contracts WHERE id = $1`, id,
 	).Scan(&out.ID, &out.DocNo, &out.VendorID, &out.Title, &sd, &ed, &out.Value, &out.Currency, &out.Status, &out.CommittedVolume, &out.Notes); err != nil {
 		return nil, err
@@ -528,6 +547,13 @@ func (p *Procurement) DeleteContract(ctx context.Context, id string, auditUser s
 		return err
 	}
 	defer tx.Rollback(ctx)
+	source, err := contractSource(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if source == SourceContractManagement {
+		return ErrContractOwnedByCM
+	}
 	ct, err := tx.Exec(ctx, `DELETE FROM contracts WHERE id = $1`, id)
 	if err != nil {
 		return err

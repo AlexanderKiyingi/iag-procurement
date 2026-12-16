@@ -26,6 +26,8 @@ type POContractLink struct {
 // closedContractStatuses cannot have new orders placed against them.
 var closedContractStatuses = map[string]bool{
 	"draft": true, "terminated": true, "expired": true, "cancelled": true, "canceled": true,
+	// Contract Management's states for a contract not (or no longer) in force.
+	"under review": true, "suspended": true, "completed": true, "closed": true,
 }
 
 // assertPOContract checks a PO may be ordered against a supplier contract: it
@@ -35,7 +37,7 @@ func assertPOContract(ctx context.Context, q querier, contractID, vendorID, curr
 	var vendor, cur, status, docNo string
 	var start, end *time.Time
 	err := q.QueryRow(ctx, `
-		SELECT vendor_id::text, currency, status, COALESCE(doc_no, ''), start_date, end_date
+		SELECT COALESCE(vendor_id::text, ''), currency, status, COALESCE(doc_no, ''), start_date, end_date
 		FROM contracts WHERE id::text = $1`, contractID).Scan(&vendor, &cur, &status, &docNo, &start, &end)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("%w: contract %s does not exist", ErrInvalidArgument, contractID)
@@ -46,6 +48,9 @@ func assertPOContract(ctx context.Context, q querier, contractID, vendorID, curr
 	name := docNo
 	if name == "" {
 		name = contractID
+	}
+	if vendor == "" {
+		return fmt.Errorf("%w: contract %s has no supplier yet; choose its supplier first", ErrConflict, name)
 	}
 	if vendor != strings.TrimSpace(vendorID) {
 		return fmt.Errorf("%w: contract %s is with another supplier", ErrInvalidArgument, name)
@@ -129,6 +134,12 @@ func (p *Procurement) SetContractCMLink(ctx context.Context, id, cmContractID, c
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	// A copy is its Contract Management contract; its link cannot move.
+	if source, err := contractSource(ctx, tx, id); err != nil {
+		return nil, err
+	} else if source == SourceContractManagement {
+		return nil, ErrContractOwnedByCM
+	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE contracts SET cm_contract_id = $2, cm_contract_number = $3 WHERE id::text = $1`,
 		id, strings.TrimSpace(cmContractID), strings.TrimSpace(cmContractNumber))
@@ -154,7 +165,7 @@ func (p *Procurement) GetContract(ctx context.Context, id string) (*models.Contr
 	var ct models.Contract
 	var sd, ed *time.Time
 	err := p.pool.QueryRow(ctx, `
-		SELECT id, COALESCE(doc_no, ''), vendor_id, title, start_date, end_date, value, currency, status, committed_volume, notes
+		SELECT id, COALESCE(doc_no, ''), COALESCE(vendor_id::text, ''), title, start_date, end_date, value, currency, status, committed_volume, notes
 		FROM contracts WHERE id::text = $1`, strings.TrimSpace(id)).
 		Scan(&ct.ID, &ct.DocNo, &ct.VendorID, &ct.Title, &sd, &ed, &ct.Value, &ct.Currency, &ct.Status, &ct.CommittedVolume, &ct.Notes)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -184,25 +195,27 @@ func attachContractLinks(ctx context.Context, q querier, cs []*models.Contract) 
 	}
 	rows, err := q.Query(ctx, `
 		SELECT c.id::text, c.cm_contract_id, c.cm_contract_number,
+		       c.source, c.cm_contractor, c.cm_party_id,
 		       COUNT(po.id)::int, COALESCE(SUM(po.total), 0)::float8
 		FROM contracts c
 		LEFT JOIN purchase_orders po ON po.contract_id = c.id
 		     AND lower(po.status) NOT IN ('rejected', 'cancelled', 'canceled')
 		WHERE c.id = ANY($1::text[]::uuid[])
-		GROUP BY c.id, c.cm_contract_id, c.cm_contract_number`, ids)
+		GROUP BY c.id, c.cm_contract_id, c.cm_contract_number, c.source, c.cm_contractor, c.cm_party_id`, ids)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, cmID, cmNo string
+		var id, cmID, cmNo, source, contractor, party string
 		var n int
 		var total float64
-		if err := rows.Scan(&id, &cmID, &cmNo, &n, &total); err != nil {
+		if err := rows.Scan(&id, &cmID, &cmNo, &source, &contractor, &party, &n, &total); err != nil {
 			return err
 		}
 		for _, c := range byID[id] {
 			c.CMContractID, c.CMContractNumber, c.POCount, c.OrderedTotal = cmID, cmNo, n, total
+			c.Source, c.CMContractor, c.CMPartyID = source, contractor, party
 		}
 	}
 	return rows.Err()
