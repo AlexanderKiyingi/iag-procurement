@@ -90,7 +90,7 @@ func (p *Procurement) WithdrawFleetFuelRequisition(ctx context.Context, originRe
 		return false, nil
 	}
 
-	if err := p.applyBudgetCommitment(ctx, tx, id, "rejected", committed, preReleased, req.BudgetID, req.Total); err != nil {
+	if err := p.applyBudgetCommitment(ctx, tx, id, "rejected", committed, preReleased, req.BudgetID, money(req.Total)); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE requisitions SET status = $2 WHERE id = $1`, id, FleetFuelStatusCancelled); err != nil {
@@ -154,7 +154,7 @@ func (p *Procurement) SettleFleetFuelRequisition(ctx context.Context, s FleetFue
 		return false, nil
 	}
 
-	if err := p.applyBudgetCommitment(ctx, tx, id, "rejected", committed, preReleased, req.BudgetID, req.Total); err != nil {
+	if err := p.applyBudgetCommitment(ctx, tx, id, "rejected", committed, preReleased, req.BudgetID, money(req.Total)); err != nil {
 		return false, err
 	}
 

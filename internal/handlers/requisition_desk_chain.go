@@ -91,11 +91,58 @@ func (a *API) listApprovalChains(c *gin.Context) {
 	if !a.deskReady(c) {
 		return
 	}
-	eng, err := a.procurement.DeskEngine(c.Request.Context())
+	chains, err := a.chainsWithSkippable(c)
 	if mapProcurementErr(c, err) {
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"chains": eng.Registry().Meta()})
+	c.JSON(http.StatusOK, gin.H{"chains": chains})
+}
+
+// chainWithSkippable is a chain's wire description plus the desks a caller may
+// name in desk/open's skip list.
+type chainWithSkippable struct {
+	approvalchain.ChainMeta
+	Skippable []string `json:"skippable"`
+}
+
+func (a *API) chainsWithSkippable(c *gin.Context) ([]chainWithSkippable, error) {
+	eng, err := a.procurement.DeskEngine(c.Request.Context())
+	if err != nil {
+		return nil, err
+	}
+	skippable, err := a.procurement.SkippableDesks(c.Request.Context())
+	if err != nil {
+		return nil, err
+	}
+	meta := eng.Registry().Meta()
+	out := make([]chainWithSkippable, 0, len(meta))
+	for _, m := range meta {
+		s := skippable[m.Key]
+		if s == nil {
+			s = []string{}
+		}
+		out = append(out, chainWithSkippable{ChainMeta: m, Skippable: s})
+	}
+	return out, nil
+}
+
+// getApprovalChain returns one chain with its skippable desks.
+func (a *API) getApprovalChain(c *gin.Context) {
+	if !a.deskReady(c) {
+		return
+	}
+	chains, err := a.chainsWithSkippable(c)
+	if mapProcurementErr(c, err) {
+		return
+	}
+	key := strings.TrimSpace(c.Param("chain"))
+	for _, ch := range chains {
+		if ch.Key == key {
+			c.JSON(http.StatusOK, ch)
+			return
+		}
+	}
+	c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 }
 
 // listDeskMatrix returns the editable matrix rows — who holds each desk, in
@@ -216,8 +263,25 @@ func (a *API) openRequisitionDeskChain(c *gin.Context) {
 // submitRequisitionToDesk moves a draft — or an amended request — onto its first
 // engaged desk. A requisition that was never explicitly opened is put on the
 // default chain first, by the caller, in the same transaction.
+//
+// The chain's requester is the requisition's requester. An imported
+// requisition's requester (a PM user, a fleet officer) never signs in here, so
+// procurement staff submit it on their behalf: the submit is allowed for them
+// and recorded under their own name. Four-eyes still holds on every advance.
 func (a *API) submitRequisitionToDesk(c *gin.Context) {
+	imported := false
+	if a.procurement != nil {
+		var err error
+		imported, err = a.procurement.IsImportedRequisition(c.Request.Context(), strings.TrimSpace(c.Param("id")))
+		if err != nil && !errors.Is(err, repo.ErrNotFound) {
+			mapProcurementErr(c, err)
+			return
+		}
+	}
 	a.applyDeskTransitionOpts(c, true, func(eng *approvalchain.Engine, s approvalchain.State, actor approvalchain.Actor, body deskReasonBody) (approvalchain.State, error) {
+		if imported && !strings.EqualFold(strings.TrimSpace(actor.ID), strings.TrimSpace(s.Requester)) {
+			actor.Admin = true // submit on behalf; Submit records no override for a non-empty chain
+		}
 		return eng.Submit(s, actor)
 	})
 }

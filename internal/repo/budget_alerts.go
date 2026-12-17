@@ -2,12 +2,14 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 )
 
 // BudgetAlertThresholds returns burn % levels that trigger soft alerts.
@@ -35,32 +37,38 @@ func BudgetAlertThresholds() []float64 {
 	return out
 }
 
-// maybeEmitBudgetThresholdAlerts writes idempotent in-app notifications when
-// consumed/allocated crosses configured thresholds. Soft-only; hard refuse is
-// unchanged. Called inside the same transaction as commitment updates.
+// maybeEmitBudgetThresholdAlerts writes idempotent alerts when
+// consumed/allocated crosses configured thresholds: an in-app notification plus
+// a pending email (budget_alert_emails) that the background dispatcher sends
+// after commit. Soft-only; hard refuse is unchanged. Called inside the same
+// transaction as commitment updates. The crossing test is exact decimal
+// arithmetic (consumed*100 >= threshold*allocated), with no float tolerance.
 func (p *Procurement) maybeEmitBudgetThresholdAlerts(ctx context.Context, tx pgx.Tx, budgetID string) error {
 	budgetID = strings.TrimSpace(budgetID)
 	if budgetID == "" {
 		return nil
 	}
 	var code, period, dept string
-	var allocated, pre, committed, spent float64
+	var allocated, pre, committed, spent decimal.Decimal
 	err := tx.QueryRow(ctx, `
 		SELECT code, period, COALESCE(dept, ''), allocated, pre_committed, committed, spent
 		FROM budgets WHERE id = $1`, budgetID,
 	).Scan(&code, &period, &dept, &allocated, &pre, &committed, &spent)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if allocated <= 0 {
+	if !allocated.IsPositive() {
 		return nil
 	}
-	consumedPct := (pre + committed + spent) / allocated * 100
-	for _, thr := range BudgetAlertThresholds() {
-		if consumedPct+1e-9 < thr {
+	hundred := decimal.NewFromInt(100)
+	consumed := pre.Add(committed).Add(spent)
+	consumedPct := consumed.Mul(hundred).DivRound(allocated, 4)
+	for _, thrF := range BudgetAlertThresholds() {
+		thr := money(thrF)
+		if consumed.Mul(hundred).LessThan(thr.Mul(allocated)) {
 			continue
 		}
 		tag, err := tx.Exec(ctx, `
@@ -75,22 +83,43 @@ func (p *Procurement) maybeEmitBudgetThresholdAlerts(ctx context.Context, tx pgx
 		if tag.RowsAffected() == 0 {
 			continue
 		}
-		title := fmt.Sprintf("Budget %.0f%% consumed: %s", thr, code)
+		title := fmt.Sprintf("Budget %s%% consumed: %s", thr.Round(0).String(), code)
 		body := fmt.Sprintf(
-			"Envelope %s (%s, dept %s) is at %.1f%% of allocated (%.2f of %.2f). Threshold %.0f%%. This is advisory — hard overspend blocks still apply at 100%%.",
-			code, period, dept, consumedPct, pre+committed+spent, allocated, thr,
+			"Envelope %s (%s, dept %s) is at %s%% of allocated (%s of %s). Threshold %s%%. This is advisory — hard overspend blocks still apply at 100%%.",
+			code, period, dept, consumedPct.StringFixed(1), fmt2(consumed), fmt2(allocated), thr.Round(0).String(),
 		)
 		severity := "warning"
-		if thr >= 90 {
+		if thr.GreaterThanOrEqual(decimal.NewFromInt(90)) {
 			severity = "critical"
 		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO notifications (event_type, title, body, severity)
-			VALUES ($1, $2, $3, $4)`,
-			"budget.threshold", title, body, severity,
-		); err != nil {
+		if err := p.insertBudgetAlert(ctx, tx, "budget.threshold", budgetID, dept, title, body, severity); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// insertBudgetAlert writes the in-app notification for a budget alert and,
+// in the same transaction, the pending email the dispatcher sends after
+// commit. The email row points at the in-app row so the two are one alert:
+// the dispatcher never writes a second notification.
+func (p *Procurement) insertBudgetAlert(ctx context.Context, tx pgx.Tx, eventType, budgetID, dept, title, body, severity string) error {
+	var notificationID int64
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO notifications (event_type, title, body, severity)
+		VALUES ($1, $2, $3, $4) RETURNING id`,
+		eventType, title, body, severity,
+	).Scan(&notificationID); err != nil {
+		return err
+	}
+	var budgetArg any
+	if strings.TrimSpace(budgetID) != "" {
+		budgetArg = budgetID
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO budget_alert_emails (notification_id, event_type, budget_id, dept, title, body)
+		VALUES ($1, $2, $3::uuid, $4, $5, $6)`,
+		notificationID, eventType, budgetArg, CanonicalDeptCode(dept), title, body,
+	)
+	return err
 }

@@ -130,11 +130,11 @@ func (p *Procurement) lockRequisitionForApproval(ctx context.Context, tx pgx.Tx,
 		pmOwn     *string
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT id, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id,
+		SELECT id, COALESCE(doc_no, ''), upstream_approval, title, dept, requester, priority, status, created_at, needed_by, total, currency, COALESCE(budget_id::text, ''),
 		       pm_requisition_id, pm_workspace_owner, budget_committed, pre_released
 		FROM requisitions WHERE id = $1 FOR UPDATE`, id,
 	).Scan(
-		&out.ID, &out.Title, &out.Dept, &out.Requester, &out.Priority, &out.Status,
+		&out.ID, &out.DocNo, &out.UpstreamApproval, &out.Title, &out.Dept, &out.Requester, &out.Priority, &out.Status,
 		&createdAt, &needed, &out.Total, &out.Currency, &out.BudgetID,
 		&pmReq, &pmOwn, &budgetCommitted, &preReleased,
 	)
@@ -151,6 +151,7 @@ func (p *Procurement) lockRequisitionForApproval(ctx context.Context, tx pgx.Tx,
 	}
 	pmReqID = deref(pmReq)
 	pmOwner = deref(pmOwn)
+	err = attachRequisitionAssignments(ctx, tx, []*models.Requisition{&out})
 	return
 }
 
@@ -235,9 +236,8 @@ func (p *Procurement) ApproveRequisitionTier(ctx context.Context, id, actor stri
 	if err != nil {
 		return nil, nil, err
 	}
-	switch strings.ToLower(strings.TrimSpace(req.Status)) {
-	case "approved", "rejected", "ordered", "closed":
-		return nil, nil, fmt.Errorf("%w: requisition is %s and can no longer be approved", ErrInvalidArgument, req.Status)
+	if err := p.assertTierApprovable(ctx, tx, id, req.Status, "approved"); err != nil {
+		return nil, nil, err
 	}
 	// Segregation of duties: the requester may not approve their own requisition.
 	if sameActor(actor, req.Requester) {
@@ -292,10 +292,10 @@ func (p *Procurement) ApproveRequisitionTier(ctx context.Context, id, actor stri
 		if _, err := tx.Exec(ctx, `UPDATE requisitions SET status = 'approved' WHERE id = $1`, id); err != nil {
 			return nil, nil, err
 		}
-		if err := p.applyBudgetCommitment(ctx, tx, id, "approved", budgetCommitted, preReleased, req.BudgetID, req.Total); err != nil {
+		if err := p.applyBudgetCommitment(ctx, tx, id, "approved", budgetCommitted, preReleased, req.BudgetID, money(req.Total)); err != nil {
 			return nil, nil, err
 		}
-		if err := p.enqueueRequisitionOutcome(ctx, tx, "approved", id, pmReqID, pmOwner, actor, req.BudgetID); err != nil {
+		if err := p.enqueueRequisitionOutcome(ctx, tx, "approved", id, pmReqID, pmOwner, actor, req.BudgetID, ""); err != nil {
 			return nil, nil, err
 		}
 		req.Status = "approved"
@@ -344,9 +344,8 @@ func (p *Procurement) RejectRequisitionTiered(ctx context.Context, id, actor str
 	if err != nil {
 		return nil, nil, err
 	}
-	switch strings.ToLower(strings.TrimSpace(req.Status)) {
-	case "approved", "rejected", "ordered", "closed":
-		return nil, nil, fmt.Errorf("%w: requisition is %s and can no longer be rejected", ErrInvalidArgument, req.Status)
+	if err := p.assertTierApprovable(ctx, tx, id, req.Status, "rejected"); err != nil {
+		return nil, nil, err
 	}
 
 	tiers, err := p.listApprovalTiersTx(ctx, tx)
@@ -382,10 +381,10 @@ func (p *Procurement) RejectRequisitionTiered(ctx context.Context, id, actor str
 	if _, err := tx.Exec(ctx, `UPDATE requisitions SET status = 'rejected' WHERE id = $1`, id); err != nil {
 		return nil, nil, err
 	}
-	if err := p.applyBudgetCommitment(ctx, tx, id, "rejected", budgetCommitted, preReleased, req.BudgetID, req.Total); err != nil {
+	if err := p.applyBudgetCommitment(ctx, tx, id, "rejected", budgetCommitted, preReleased, req.BudgetID, money(req.Total)); err != nil {
 		return nil, nil, err
 	}
-	if err := p.enqueueRequisitionOutcome(ctx, tx, "rejected", id, pmReqID, pmOwner, actor, req.BudgetID); err != nil {
+	if err := p.enqueueRequisitionOutcome(ctx, tx, "rejected", id, pmReqID, pmOwner, actor, req.BudgetID, note); err != nil {
 		return nil, nil, err
 	}
 	if err := p.auditTx(ctx, tx, actor, "reject", id, "requisition rejected"); err != nil {
@@ -397,4 +396,22 @@ func (p *Procurement) RejectRequisitionTiered(ctx context.Context, id, actor str
 	}
 	req.Status = "rejected"
 	return &req, buildProgress(required, approved, false), nil
+}
+
+// assertTierApprovable is the tier endpoint's state allow-list: only a
+// requisition in "pending approval" can be signed or rejected there (the old
+// deny-list let drafts, cancelled and returned requisitions through), and one
+// already on a desk chain must finish on it.
+func (p *Procurement) assertTierApprovable(ctx context.Context, tx pgx.Tx, id, status, verb string) error {
+	if !strings.EqualFold(strings.TrimSpace(status), "pending approval") {
+		return fmt.Errorf("%w: requisition is %s and cannot be %s here (only Pending Approval)", ErrInvalidArgument, status, verb)
+	}
+	var onDesk bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM requisition_approval_state WHERE requisition_id = $1)`, id).Scan(&onDesk); err != nil {
+		return err
+	}
+	if onDesk {
+		return fmt.Errorf("%w: requisition is on a desk chain; use the desk endpoints", ErrConflict)
+	}
+	return nil
 }

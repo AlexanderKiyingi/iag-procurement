@@ -183,6 +183,29 @@ func main() {
 		log.Printf("budget period close job enabled (policy=%s)", cfg.PeriodClosePolicy)
 	}
 
+	// Budget alert email dispatcher: budget threshold and over-commitment
+	// alerts are written as pending emails inside the ledger transaction; this
+	// sends them after commit to BUDGET_ALERT_EMAILS (+ BUDGET_ALERT_EMAILS_<DEPT>)
+	// through iag-notifications. Safe with several replicas (rows are leased).
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			if n, err := notifySvc.DispatchBudgetAlertEmails(workerCtx, 50); err != nil {
+				if workerCtx.Err() == nil {
+					log.Printf("budget alert emails: %v", err)
+				}
+			} else if n > 0 {
+				log.Printf("budget alert emails: sent %d", n)
+			}
+			select {
+			case <-workerCtx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+
 	var commercialConsumer *consumer.Commercial
 	var supplyChainConsumer *consumer.SupplyChain
 	publisher := procevents.NewPublisher(procevents.PublisherConfig{
@@ -246,6 +269,9 @@ func main() {
 			Brokers: cfg.KafkaBrokers,
 			GroupID: cfg.KafkaOperationsGroup,
 			Topic:   cfg.KafkaOperationsTopic,
+
+			LowStockRequisitions: cfg.LowStockRequisitions,
+			LowStockDept:         cfg.LowStockDept,
 		}, procurementRepo)
 		go func() {
 			if err := opsConsumer.Run(workerCtx); err != nil && workerCtx.Err() == nil {
@@ -383,6 +409,11 @@ func main() {
 	}
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("shutdown: %v", err)
+	}
+	// After the server drains (no more requests to audit), before the
+	// deferred pool.Close.
+	if err := auditStore.Close(shutdownCtx); err != nil {
+		log.Printf("api audit flush: %v", err)
 	}
 }
 

@@ -27,6 +27,9 @@ var bootstrapPermissions = []permDef{
 	{ChangeRequisition, "Can change requisition", "Update purchase requisitions"},
 	{DeleteRequisition, "Can delete requisition", "Delete purchase requisitions"},
 	{AddPurchaseOrder, "Can add purchase order", "Create purchase orders with lines"},
+	{ApprovePurchaseOrderTier1, "Can approve purchase orders (tier 1)", "Approve purchase orders at tier 1 (lowest amount band)"},
+	{ApprovePurchaseOrderTier2, "Can approve purchase orders (tier 2)", "Approve purchase orders at tier 2 (mid amount band)"},
+	{ApprovePurchaseOrderTier3, "Can approve purchase orders (tier 3)", "Approve purchase orders at tier 3 (highest amount band)"},
 	{ChangePurchaseOrder, "Can change purchase order", "Update purchase orders"},
 	{DeletePurchaseOrder, "Can delete purchase order", "Delete purchase orders"},
 	{AddVendor, "Can add vendor", "Create vendor records"},
@@ -39,6 +42,9 @@ var bootstrapPermissions = []permDef{
 	{ChangeBudget, "Can change budget", "Update budget envelopes"},
 	{DeleteBudget, "Can delete budget", "Delete budget envelopes"},
 	{ManageBudgetPeriod, "Can manage budget periods", "Close budget periods (lapse / carry encumbrances)"},
+	{ViewPlans, "Can view budget plans", "Read work plans, budget work lines and procurement plans"},
+	{ChangePlans, "Can change budget plans", "Edit work plans, budget work lines and procurement plans"},
+	{ChargeOtherDept, "Can charge other departments", "Charge a requisition to another department's budget"},
 	{ManageApprovalChains, "Can manage approval chains", "Edit the desk matrix: who holds each desk, its order and amount band"},
 	{AddRfq, "Can add RFQ", "Create requests for quotation"},
 	{ChangeRfq, "Can change RFQ", "Update requests for quotation"},
@@ -129,7 +135,7 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, defaultAdminPassword string) 
 			return err
 		}
 	}
-	viewOnly := []string{ViewSeed, ViewAPIAudit, ViewInbox}
+	viewOnly := []string{ViewSeed, ViewAPIAudit, ViewInbox, ViewPlans}
 	for _, code := range viewOnly {
 		var pid int64
 		if err := tx.QueryRow(ctx, `SELECT id FROM auth_permissions WHERE code = $1`, code).Scan(&pid); err != nil {

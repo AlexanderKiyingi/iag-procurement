@@ -150,12 +150,12 @@ func (c *Fleet) handleFuelRequestApproved(ctx context.Context, eventID string, r
 	}
 	budgetID, err := c.repo.ResolveBudgetForDept(ctx, dept)
 	if errors.Is(err, repo.ErrNoBudget) {
-		// Import it anyway, unbudgeted. Dropping it hid the request from every
-		// desk while fleet carried on; an unbudgeted requisition sits in the
-		// queue where someone can assign the envelope before approving it.
-		log.Printf("procurement: fleet fuel request %s has no budget for dept %q; importing unbudgeted", originRef, dept)
-		budgetID = ""
-	} else if err != nil {
+		// Kept without a budget rather than dropped: procurement sets one
+		// before approval (approval refuses a requisition with none).
+		log.Printf("procurement: fuel request %s for dept %q has no open budget; importing it unbudgeted", originRef, dept)
+		budgetID, err = "", nil
+	}
+	if err != nil {
 		return err
 	}
 

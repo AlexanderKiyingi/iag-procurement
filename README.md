@@ -31,8 +31,15 @@ From the meta-repo: `docker compose -f deploy/docker-compose.yml up procurement`
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/portal/me` | Linked vendor profile + `party_id` |
-| GET | `/portal/purchase-orders` | Own POs only |
-| GET | `/portal/invoices` | Own invoices only |
+| GET | `/portal/purchase-orders` | Own POs, paged (`limit` ≤ 200, `offset`, `hasMore`), with lines, in-transit qty, amount invoiced and acknowledgement |
+| GET | `/portal/invoices` | Own invoices, paged, with `paymentStatus`, `balance`, `submittedVia` and the buyer's `reviewNote` |
+| POST | `/portal/purchase-orders/:id/acknowledge` | `{accept, note}`: accept, or decline with a reason (`acknowledge_own_po`) |
+| POST | `/portal/invoices` | Submit an invoice against an own order (`submit_own_invoice`) |
+| POST | `/portal/purchase-orders/:id/delivery-notes` | Record a shipment (`submit_own_delivery_note`) |
+| GET | `/portal/delivery-notes` | Own delivery notes (`?poId`), paged |
+| POST | `/portal/delivery-notes/:id/withdraw` | Withdraw a note not yet received |
+| POST/GET | `/portal/attachments`, `/portal/attachments/:id/url` | Files on own invoices, delivery notes and quotes (`ownerRef` = record id) |
+| PUT | `/portal/rfqs/:id/quote` | Own quote; a line may be `noBid: true` |
 
 Requires `platform_user_id` on the vendor row (set during supplier invite/onboarding).
 
@@ -43,12 +50,70 @@ Requires `platform_user_id` on the vendor row (set during supplier invite/onboar
 - **Budget lifecycle (three-stage accrual).** `remaining = allocated − pre_committed − committed − spent`. Approving a requisition **pre-encumbers** its total (rejected if it would exceed the budget); raising a PO converts that estimate into a firm **encumbrance** (`committed`, also released on PO reject/cancel/delete); posting a GRN recognizes actual **spend** proportionally to the received line value (`committed → spent`), reversible on un-post/delete. See [Period close](#period-close) for open-encumbrance handling.
 - **Reservations need an open envelope.** Approving a requisition or raising a PO with no budget linked, a budget id that no longer exists, or a **closed** envelope is refused (HTTP 400). `PROCUREMENT_REQUIRE_BUDGET=false` restores the old skip for the first two (never for closed envelopes).
 - **Currency.** Envelopes are in base currency (`PROCUREMENT_BASE_CURRENCY`, default UGX). A blank requisition/PO currency means base. A non-base amount converts at the latest `fx_rates` row on or before today; with no rate the approval/PO is refused — add one with `POST /api/v1/fx-rates` `{currency, rate, baseCurrency?, asOfDate?}` (perm `procurement.change_budget`; list with `GET /api/v1/fx-rates`). The rate is frozen on the row at reservation, so releases reverse exactly what was reserved.
+- **Exact money on the budget ledger.** Envelope balances, reservations, releases, FX conversion, PO total changes, GRN spend recognition, period carry/lapse and the finance mirror use exact decimals (`shopspring/decimal`), not floats: the overspend gate is `amount > allocated − pre − committed − spent` with no tolerance, so three 0.1 reservations fill a 0.3 envelope and 0.001 over is refused. API JSON keeps numbers as before.
+- **Budget alerts are emailed.** When an envelope crosses a `BUDGET_ALERT_THRESHOLDS` level (default 80,90 % consumed), or a finance plan update leaves it allocated below what is already reserved (`procurement.budget.overcommitted`), the ledger transaction writes the in-app notification and a pending row in `budget_alert_emails`. A background dispatcher (every 30 s) sends pending rows through iag-notifications after commit to `BUDGET_ALERT_EMAILS` (every department) plus `BUDGET_ALERT_EMAILS_<DEPT>`, where `<DEPT>` is the canonical cost-centre code upper-cased with non-alphanumerics as `_` (`BUDGET_ALERT_EMAILS_PROD`, `BUDGET_ALERT_EMAILS_MAINT`). Lists are comma-separated and read at send time. Rows end `sent`, `skipped` (nobody configured; the in-app alert stands) or `failed` (8 dispatch attempts, backing off from 1 minute to 1 hour). With `NOTIFICATIONS_URL` unset the logging no-op dispatcher counts as sent.
 - **Envelope picking for imported requests** (fleet, PM, operations, contracts): open envelopes for the dept only, never a future month; this month's finance (`FIN:…`) envelope on the requested account (or `PROCUREMENT_DEFAULT_BUDGET_ACCOUNT`), then an earlier one on that account, then this month's on any account, then legacy envelopes; ties go to the most headroom. Then `PROCUREMENT_DEFAULT_BUDGET_ID` if it names an open envelope.
 - **Three-way match.** New invoices get a `matchStatus` of `No PO` / `Pending GRN` / `Matched` / `Amount variance` from the linked PO and goods receipt.
+
+### Approval matrices are data
+
+Nothing about who approves is hardcoded; all of it lives in tables an administrator edits at runtime (perm `procurement.manage_approval_chains`):
+
+| What | Table | Read | Edit |
+|------|-------|------|------|
+| Desk chains (desks, order, role patterns, amount thresholds, required perm, project scoping, skippable) | `requisition_approval_desks` | `GET /admin/approval-chains`, `GET /approval-chains/:chain` | `PUT`/`DELETE /admin/approval-chains/:chain`, `POST /admin/approval-chains/reload` |
+| Requisition amount tiers | `requisition_approval_tiers` | `GET /requisitions/approval-tiers` | `PUT /admin/approval-tiers/requisition` |
+| Purchase-order amount tiers | `purchase_order_approval_tiers` | `GET /purchase-orders/approval-tiers` | `PUT /admin/approval-tiers/purchase-order` |
+
+Tier bodies are `{tiers: [{label, minAmount, requiredPerm}]}`; tiers are renumbered by lower bound, the first must start at 0, and each ceiling is derived from the next floor. The PO approve/reject route accepts any permission named in the PO tier table. One rule is fixed on purpose: a desk that engages from an amount threshold (`min_amount > 0`) can never be skipped, whatever it is called. A permission named in a tier must also exist in, and be granted through, the auth service.
 
 ### Period close
 
 Open encumbrances are resolved at period end via `POST /api/v1/admin/budgets/close-period` (perm `procurement.manage_budget_period`) with `{policy: "lapse"|"carry", period?, budgetId?}` — `lapse` releases `pre_committed`+`committed` back to `remaining`; `carry` keeps them on the closed envelope and **adds** its unreserved headroom to the next period's envelope as `carried_in` (finance plan updates then set `allocated = plan + carried_in`, so neither overwrites the other). Both emit `procurement.budget.commitment_changed` for every envelope touched. Closed envelopes accept no new reservations. The same runs automatically as a daily job when `PROCUREMENT_PERIOD_CLOSE_ENABLED=true` (closing budgets past `period_end`).
+
+### Requisition lines
+
+A requisition may list what it asks for: `lines: [{itemId?, description, qty, uom, estUnitPrice}]` on create and PATCH (`[]` clears, omitted leaves them). A catalogue item fills a blank description and unit. When any line carries an estimated price, the requisition's `total` is Σ qty × estUnitPrice, so the budget check and pre-commit see the lines' sum. After approval the lines are frozen like the total (`409`); sending them back unchanged is not an edit. Reads return `lines` (with `estTotal`). An RFQ raised from the requisition without lines of its own copies them.
+
+### Supplier self-service (migration 047)
+
+- **Acknowledgement.** A supplier accepts an approved order or declines it with a
+  reason. The answer is final (re-sending it is a no-op) and shows on the order
+  as `ackStatus` / `ackNote` / `ackAt`. A declined order can't be shipped or
+  invoiced through the portal.
+- **Supplier invoices.** Submitted against the supplier's own order in the
+  order's currency, with a new invoice number, and never past the order total
+  less open invoices. They wait as `Submitted by Supplier`: approve and PATCH
+  refuse them until a buyer calls `POST /invoices/:id/accept` (→ Pending
+  Approval, the normal three-way match and approval) or
+  `POST /invoices/:id/reject-submission` with a `reason` the supplier sees.
+  Finance still hears of an invoice only on approval.
+- **Delivery notes.** Lines must be items on the order, and per item no more
+  than ordered − received − already in transit. Storekeepers list them at
+  `GET /delivery-notes?poId=` and receive one with `POST /grns` +
+  `deliveryNoteId`. With no lines, the receipt takes the note's lines at the
+  order's prices. The note becomes Received; deleting the receipt reopens it.
+- **No-bid lines.** A quote line with `noBid: true` has no price and is left
+  out of the amount, evaluation and award. At least one line must be priced.
+
+### Budget planning (advisory)
+
+Each budget allocation carries a plan in three parts: **objectives** with **weekly activities** (annual work plan), **budget work lines** with twelve monthly quantities × unit cost (budget work plan), and **procurement plan items** per quarter (procurement plan). Optional advisory quarterly caps may total at most the allocation. Planning never reserves or moves budget money; the accrual rules above are unchanged.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/plans/budgets` | Open allocations the caller may see, each with `canEdit` |
+| GET | `/budgets/:id/plan` | `{plan: {budget, objectives, activities, workLines, items, quarters}, canEdit}` |
+| POST | `/budgets/:id/plan/{objectives\|activities\|work-lines\|items}` | Add an entry → `201 {id}` |
+| PUT | `/budgets/:id/plan/{kind}/:entryId` | Replace an entry (whole form) |
+| DELETE | `/budgets/:id/plan/{kind}/:entryId` | Remove an entry; `409` while others depend on it |
+| PUT | `/budgets/:id/plan/quarter-caps` | `{caps: [q1, q2, q3, q4]}`; `{caps: null}` clears |
+
+Rules: an activity's week starts on a Monday in the allocation's year; a `Delayed` activity needs a recovery date; a plan item sits in its activity's quarter, and an activity cannot change quarter while plan items sit in it. A closed allocation's plan is read-only (`409`). Every change is written to the audit trail against the allocation.
+
+Access: reads need `procurement.view_plans` or `procurement.view_seed`, writes `procurement.change_plans` or `procurement.change_budget`. Then by department: procurement staff (`procurement-*` groups, `change_budget`, superuser) edit every department; Finance (`finance-*` groups, `finance.approve_budgets`) reads every department; department heads (`hr-manager`, `production-manager`, `maintenance-supervisor`, `qc-lab-manager`) read and edit their own department only. Another department's allocation answers `404`.
+
+A requisition links to a plan item with `planItemId` on create/PATCH (`""` unlinks); the item must be on the requisition's own budget. Linking is optional; `GET /reports/summary` counts `kpis.plannedRequisitions` and `kpis.unplannedRequisitions`.
 
 ### RFQ → quote → award
 
@@ -67,6 +132,7 @@ Open encumbrances are resolved at period end via `POST /api/v1/admin/budgets/clo
 | Direction | Topic | Purpose |
 |-----------|-------|---------|
 | Consume | `iag.commercial` | Requisition import: PM (`pm.requisition.submitted`) and governance (`contracts.requisition.approved`) |
+| Consume | `iag.commercial` | `contracts.requisition.converted`: the imported governance request records its contract (`contractId`, `contractNumber`, `convertedToContractAt`) and can no longer be ordered here (RFQ, PO or award → 409). Governance imports also keep `pmProjectId` (migration 048). |
 | Consume | `iag.operations` | Inbound procurement requests (`procurement.requested`); warehouse low-stock signal (`warehouse.stock.below_minimum`, audit-logged) |
 | Consume | `iag.supply-chain` | Party sync (`scm.party.created`, `scm.party.updated`, `scm.party.portal_linked`) |
 

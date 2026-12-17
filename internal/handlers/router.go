@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -104,6 +105,11 @@ func (a *API) Mount(r *gin.Engine) {
 		{
 			sec.GET("/auth/me", a.getMe)
 
+			// Failures the frontend saw (failed saves, writes this deployment
+			// has nowhere to put) go to the audit log rather than the screen.
+			// Any signed-in caller; the actor comes from the token.
+			sec.POST("/audit/client-events", a.postClientEvent)
+
 			// Attachments for procurement records. Bytes never pass through this
 			// service: create returns a presigned PUT and download returns a
 			// presigned GET, so the browser talks to the bucket directly.
@@ -127,24 +133,53 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/fx-rates", a.listFXRates)
 				data.GET("/requisitions", a.listRequisitions)
 				data.GET("/requisitions/approval-tiers", a.listApprovalTiers)
+				data.GET("/purchase-orders/approval-tiers", a.listPOApprovalTiers)
+				data.GET("/admin/approval-tiers/:kind", a.getApprovalTiers)
 				data.GET("/requisitions/by-origin", a.getRequisitionByOrigin)
 				// Desk-based approval, alongside the amount-band tiers above.
 				data.GET("/requisitions/approval-chains", a.listApprovalChains)
+				data.GET("/requisitions/approval-chains/:chain", a.getApprovalChain)
+				data.GET("/approval-chains/:chain", a.getApprovalChain)
 				data.GET("/admin/approval-chains", a.listDeskMatrix)
 				data.GET("/requisitions/:id/desk", a.getRequisitionDeskProgress)
 				// The queue: what is waiting on the caller's own desks.
 				data.GET("/approvals/desk", a.approvalDesk)
 				data.GET("/rfqs", a.listRfqs)
+				data.GET("/rfqs/:id", a.getRfq)
 				data.GET("/rfqs/:id/quotes", a.listRfqQuotes)
+				data.GET("/rfqs/:id/evaluation", a.getRfqEvaluation)
 				data.GET("/purchase-orders", a.listPOs)
 				data.GET("/purchase-orders/:id", a.getPurchaseOrder)
+				data.GET("/purchase-orders/:id/approval", a.getPurchaseOrderApproval)
 				data.GET("/orders", a.listPOs)
 				data.GET("/grns", a.listGrns)
 				data.GET("/invoices", a.listInvoices)
+				data.GET("/delivery-notes", a.listDeliveryNotes)
 				data.GET("/contracts", a.listContracts)
 				data.GET("/payments", a.listPayments)
 				data.GET("/audit", a.listAudit)
+				// Year summary for the frontend's Reports page.
+				data.GET("/reports/summary", a.getReportsSummary)
 			}
+
+			// Budget planning (migration 045). The gates admit planners and
+			// readers; planScopeOf narrows each call to the caller's departments.
+			plans := sec.Group("")
+			{
+				read := middleware.RequireAnyPermission(rbac.ViewPlans, rbac.ViewSeed)
+				write := middleware.RequireAnyPermission(rbac.ChangePlans, rbac.ChangeBudget)
+				plans.GET("/plans/budgets", read, a.listPlanBudgets)
+				plans.GET("/budgets/:id/plan", read, a.getBudgetPlan)
+				plans.PUT("/budgets/:id/plan/quarter-caps", write, a.putQuarterCaps)
+				plans.POST("/budgets/:id/plan/:kind", write, a.savePlanEntry)
+				plans.PUT("/budgets/:id/plan/:kind/:entryId", write, a.savePlanEntry)
+				plans.DELETE("/budgets/:id/plan/:kind/:entryId", write, a.deletePlanEntry)
+			}
+
+			// Purchase requests from staff in other departments' apps. Asking
+			// only: the requisition lands Pending Approval like any other.
+			sec.POST("/requests", middleware.RequirePermission(rbac.RequestPurchase), a.postPurchaseRequest)
+			sec.GET("/requests/mine", middleware.RequireAnyPermission(rbac.RequestPurchase, rbac.AddRequisition), a.listMyPurchaseRequests)
 
 			mut := sec.Group("")
 			mut.POST("/requisitions", middleware.RequirePermission(rbac.AddRequisition), a.postRequisition)
@@ -168,8 +203,13 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.PUT("/admin/approval-chains/:chain", middleware.RequirePermission(rbac.ManageApprovalChains), a.putDeskChain)
 			mut.DELETE("/admin/approval-chains/:chain", middleware.RequirePermission(rbac.ManageApprovalChains), a.deleteDeskChain)
 			mut.POST("/admin/approval-chains/reload", middleware.RequirePermission(rbac.ManageApprovalChains), a.reloadDeskChains)
+			mut.PUT("/admin/approval-tiers/:kind", middleware.RequirePermission(rbac.ManageApprovalChains), a.putApprovalTiers)
+			mut.POST("/admin/vendors/republish", middleware.RequirePermission(rbac.ChangeVendor), a.republishVendors)
 			mut.POST("/purchase-orders", middleware.RequirePermission(rbac.AddPurchaseOrder), a.postPurchaseOrder)
 			mut.PATCH("/purchase-orders/:id", middleware.RequirePermission(rbac.ChangePurchaseOrder), a.patchPurchaseOrder)
+			mut.PUT("/purchase-orders/:id/contract", middleware.RequirePermission(rbac.ChangePurchaseOrder), a.putPOContract)
+			mut.POST("/purchase-orders/:id/approve", a.requireAnyPOApprovalPerm(), a.approvePurchaseOrder)
+			mut.POST("/purchase-orders/:id/reject", a.requireAnyPOApprovalPerm(), a.rejectPurchaseOrder)
 			mut.DELETE("/purchase-orders/:id", middleware.RequirePermission(rbac.DeletePurchaseOrder), a.deletePurchaseOrder)
 			mut.POST("/vendors", middleware.RequirePermission(rbac.AddVendor), a.postVendor)
 			mut.PATCH("/vendors/:id", middleware.RequirePermission(rbac.ChangeVendor), a.patchVendor)
@@ -183,10 +223,13 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.DELETE("/budgets/:id", middleware.RequirePermission(rbac.DeleteBudget), a.deleteBudget)
 			// Rates gate budget conversion, so the budget-change grant owns them (no new code to fail closed).
 			mut.POST("/fx-rates", middleware.RequirePermission(rbac.ChangeBudget), a.postFXRate)
+			mut.DELETE("/fx-rates/:currency/:asOfDate", middleware.RequirePermission(rbac.ChangeBudget), a.deleteFXRate)
 			mut.POST("/rfqs", middleware.RequirePermission(rbac.AddRfq), a.postRfq)
 			mut.PATCH("/rfqs/:id", middleware.RequirePermission(rbac.ChangeRfq), a.patchRfq)
 			mut.DELETE("/rfqs/:id", middleware.RequirePermission(rbac.DeleteRfq), a.deleteRfq)
 			mut.POST("/rfqs/:id/quotes", middleware.RequirePermission(rbac.ChangeRfq), a.postRfqQuote)
+			mut.PATCH("/rfqs/:id/quotes/:quoteId", middleware.RequirePermission(rbac.ChangeRfq), a.patchRfqQuote)
+			mut.DELETE("/rfqs/:id/quotes/:quoteId", middleware.RequirePermission(rbac.ChangeRfq), a.deleteRfqQuote)
 			mut.POST("/rfqs/:id/award", middleware.RequirePermission(rbac.ChangeRfq), a.awardRfq)
 			mut.POST("/grns", middleware.RequirePermission(rbac.AddGrn), a.postGrn)
 			mut.PATCH("/grns/:id", middleware.RequirePermission(rbac.ChangeGrn), a.patchGrn)
@@ -194,9 +237,13 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.POST("/invoices", middleware.RequirePermission(rbac.AddInvoice), a.postInvoice)
 			mut.PATCH("/invoices/:id", middleware.RequirePermission(rbac.ChangeInvoice), a.patchInvoice)
 			mut.POST("/invoices/:id/approve", middleware.RequirePermission(rbac.ApproveInvoice), a.approveInvoice)
+			// A supplier's portal invoice waits for a buyer (migration 047).
+			mut.POST("/invoices/:id/accept", middleware.RequirePermission(rbac.ChangeInvoice), a.acceptSupplierInvoice)
+			mut.POST("/invoices/:id/reject-submission", middleware.RequirePermission(rbac.ChangeInvoice), a.rejectSupplierInvoice)
 			mut.DELETE("/invoices/:id", middleware.RequirePermission(rbac.DeleteInvoice), a.deleteInvoice)
 			mut.POST("/contracts", middleware.RequirePermission(rbac.AddContract), a.postContract)
 			mut.PATCH("/contracts/:id", middleware.RequirePermission(rbac.ChangeContract), a.patchContract)
+			mut.PUT("/contracts/:id/cm-link", middleware.RequirePermission(rbac.ChangeContract), a.putContractCMLink)
 			mut.DELETE("/contracts/:id", middleware.RequirePermission(rbac.DeleteContract), a.deleteContract)
 
 			inbox := sec.Group("")
@@ -214,6 +261,19 @@ func (a *API) Mount(r *gin.Engine) {
 			portal.GET("/me", middleware.RequirePermission(rbac.ViewOwnPO), a.PortalMe)
 			portal.GET("/purchase-orders", middleware.RequirePermission(rbac.ViewOwnPO), a.PortalPOs)
 			portal.GET("/invoices", middleware.RequirePermission(rbac.ViewOwnInvoice), a.PortalInvoices)
+			portal.GET("/rfqs", middleware.RequirePermission(rbac.ViewOwnRfq), a.PortalRfqs)
+			portal.GET("/rfqs/:id", middleware.RequirePermission(rbac.ViewOwnRfq), a.PortalRfq)
+			portal.PUT("/rfqs/:id/quote", middleware.RequirePermission(rbac.SubmitOwnQuote), a.PortalPutQuote)
+			// Supplier self-service (frontend plan D3, migration 047).
+			portal.POST("/purchase-orders/:id/acknowledge", middleware.RequirePermission(rbac.AcknowledgeOwnPO), a.PortalAcknowledgePO)
+			portal.POST("/invoices", middleware.RequirePermission(rbac.SubmitOwnInvoice), a.PortalSubmitInvoice)
+			portal.POST("/purchase-orders/:id/delivery-notes", middleware.RequirePermission(rbac.SubmitOwnDeliveryNote), a.PortalSubmitDeliveryNote)
+			portal.GET("/delivery-notes", middleware.RequirePermission(rbac.ViewOwnPO), a.PortalDeliveryNotes)
+			portal.POST("/delivery-notes/:id/withdraw", middleware.RequirePermission(rbac.SubmitOwnDeliveryNote), a.PortalWithdrawDeliveryNote)
+			// Attachments on the vendor's own invoices, delivery notes and quotes.
+			portal.POST("/attachments", middleware.RequireAnyPermission(rbac.SubmitOwnInvoice, rbac.SubmitOwnDeliveryNote, rbac.SubmitOwnQuote), a.PortalPostAttachment)
+			portal.GET("/attachments", middleware.RequireAnyPermission(rbac.ViewOwnPO, rbac.ViewOwnInvoice), a.PortalListAttachments)
+			portal.GET("/attachments/:id/url", middleware.RequireAnyPermission(rbac.ViewOwnPO, rbac.ViewOwnInvoice), a.PortalAttachmentURL)
 
 			al := sec.Group("")
 			al.Use(middleware.RequirePermission(rbac.ViewAPIAudit))
@@ -384,6 +444,21 @@ func (a *API) listItems(c *gin.Context) {
 //
 // The unpaged fallback stays for callers that predate paging.
 func (a *API) listBudgets(c *gin.Context) {
+	// ?dept=&open=true backs the requisition budget picker.
+	dept := strings.TrimSpace(c.Query("dept"))
+	open := strings.EqualFold(strings.TrimSpace(c.Query("open")), "true") || strings.TrimSpace(c.Query("open")) == "1"
+	if (dept != "" || open) && a.procurement != nil {
+		limit, offset, _, _ := parsePage(c)
+		if strings.TrimSpace(c.Query("limit")) == "" {
+			limit = maxPageLimit
+		}
+		rows, err := a.procurement.ListBudgetsForDept(c.Request.Context(), dept, open, limit, offset)
+		if mapProcurementErr(c, err) {
+			return
+		}
+		c.JSON(http.StatusOK, rows)
+		return
+	}
 	if limit, offset, q, ok := parsePage(c); ok && a.procurement != nil {
 		rows, err := a.procurement.ListBudgets(c.Request.Context(), limit, offset, q)
 		if mapProcurementErr(c, err) {

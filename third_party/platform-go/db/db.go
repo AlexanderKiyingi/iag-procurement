@@ -183,6 +183,10 @@ func Connect(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, err
 	}
+	return connectAndPing(ctx, poolCfg, cfg)
+}
+
+func connectAndPing(ctx context.Context, poolCfg *pgxpool.Config, cfg Config) (*pgxpool.Pool, error) {
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("db: create pool: %w", err)

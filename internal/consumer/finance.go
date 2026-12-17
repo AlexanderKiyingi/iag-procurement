@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/segmentio/kafka-go"
+	"github.com/shopspring/decimal"
 
 	"iag-procurement/backend/internal/repo"
 )
@@ -92,6 +93,11 @@ type paymentMadeData struct {
 	Amount      string `json:"amount"`
 	Currency    string `json:"currency"`
 	PaymentRef  string `json:"paymentRef"`
+	// VendorRef is the procurement vendor id procurement sent on
+	// invoice.received; PartyID the shared party key. Either disambiguates
+	// supplier invoice numbers that repeat across vendors.
+	VendorRef string `json:"vendorRef"`
+	PartyID   string `json:"partyId"`
 }
 
 type budgetUpsertedData struct {
@@ -146,7 +152,14 @@ func (c *Finance) handlePaymentMade(ctx context.Context, env financeEnvelope) er
 	}
 	amount, _ := strconv.ParseFloat(strings.TrimSpace(d.Amount), 64)
 
-	if err := c.repo.RecordVendorPayment(ctx, invoiceRef, strings.TrimSpace(d.PaymentRef), amount, strings.TrimSpace(d.Currency), "", nil); err != nil {
+	if err := c.repo.RecordVendorPayment(ctx, repo.VendorPayment{
+		DocumentRef: invoiceRef,
+		VendorRef:   strings.TrimSpace(d.VendorRef),
+		PartyID:     strings.TrimSpace(d.PartyID),
+		PaymentRef:  strings.TrimSpace(d.PaymentRef),
+		Amount:      amount,
+		Currency:    strings.TrimSpace(d.Currency),
+	}); err != nil {
 		return err
 	}
 	log.Printf("procurement: reflected finance payment ref=%s for invoice=%s", strings.TrimSpace(d.PaymentRef), invoiceRef)
@@ -175,7 +188,9 @@ func (c *Finance) handleBudgetUpserted(ctx context.Context, env financeEnvelope)
 		cc = strings.TrimSpace(d.CostCenterID) // last resort; ResolveBudgetForDept wants a code
 	}
 	cc = repo.CanonicalDeptCode(cc)
-	amount, err := strconv.ParseFloat(strings.TrimSpace(d.Amount), 64)
+	// Parsed as an exact decimal: the plan amount is the envelope ceiling, and
+	// a float here would make every later overspend comparison inexact.
+	amount, err := decimal.NewFromString(strings.TrimSpace(d.Amount))
 	if err != nil {
 		log.Printf("procurement: dropping finance budget with bad amount %q", d.Amount)
 		return c.repo.MarkEventProcessed(ctx, env.ID)
@@ -202,8 +217,8 @@ func (c *Finance) handleBudgetUpserted(ctx context.Context, env financeEnvelope)
 	if err != nil {
 		return err
 	}
-	log.Printf("procurement: mirrored finance budget code=%s dept=%s plan=%.2f allocated=%.2f v%d id=%s",
-		code, cc, amount, b.Allocated, d.Version, b.ID)
+	log.Printf("procurement: mirrored finance budget code=%s dept=%s plan=%s allocated=%.2f v%d id=%s",
+		code, cc, amount.StringFixed(2), b.Allocated, d.Version, b.ID)
 	if env.ID != "" {
 		return c.repo.MarkEventProcessed(ctx, env.ID)
 	}

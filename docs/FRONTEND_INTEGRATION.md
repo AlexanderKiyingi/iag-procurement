@@ -108,6 +108,9 @@ Procurement uses **Django-style `procurement.*` codenames**.
 | `procurement.add_*` / `change_*` / `delete_*` | Entity mutations (requisition, PO, vendor, …) |
 | `procurement.view_own_po` | Vendor portal purchase orders |
 | `procurement.view_own_invoice` | Vendor portal invoices |
+| `procurement.acknowledge_own_po` | Vendor portal: accept or decline own orders |
+| `procurement.submit_own_invoice` | Vendor portal: submit invoices on own orders |
+| `procurement.submit_own_delivery_note` | Vendor portal: delivery notes on own orders |
 | `procurement.view_inbox` | In-app notifications list |
 | `procurement.emit_notification` | Emit notification events |
 | `audit.view_api_log` | Admin audit log |
@@ -183,6 +186,10 @@ Gateway: `/api/v1/procurement/health`, `/ready`, `/healthz`.
 | GET | `/contracts` | Contracts |
 | GET | `/payments` | Payments |
 | GET | `/audit` | Domain audit trail |
+| POST | `/audit/client-events` | Any signed-in user. Records a failure the frontend saw in the audit trail: `{action, target, detail}`, action one of `client.save_failed`, `client.load_failed`, `client.legacy_disabled`; actor from the token; target ≤ 200, detail ≤ 1000 bytes; the same event by the same user within 10 minutes is merged (`201 {recorded:true}` / `200 {recorded:false}`). Migration 050 indexes the lookup. |
+| PATCH | `/rfqs/:id/quotes/:quoteId` | `change_rfq`. Corrects a **buyer-entered** quote (same body as POST `/rfqs/:id/quotes`; `vendorId` may be omitted and cannot change). 409 once the RFQ is past due / not Open, or for a supplier's own portal quote. |
+| DELETE | `/rfqs/:id/quotes/:quoteId?reason=` | `change_rfq`. Withdraws a buyer-entered quote (audited as `quote.withdrawn`); same 409 rules. POST `/rfqs/:id/quotes` now answers 409 when a buyer quote for that supplier already exists — edit it instead. |
+| DELETE | `/fx-rates/:currency/:asOfDate?base=` | `change_budget`. Removes one stored rate (204, 404 if none). To correct a rate, POST `/fx-rates` again for the same date — it replaces it. |
 
 ### 5.4 Mutations
 
@@ -201,6 +208,22 @@ Gateway: `/api/v1/procurement/health`, `/ready`, `/healthz`.
 Each mutation requires the matching `procurement.add_*`, `procurement.change_*`,
 or `procurement.delete_*` codename.
 
+**Contract links (migration 049).** Procurement's supplier contracts and
+contract management's governed contracts stay separate registers, linked:
+
+| Method | Path | Permission | Body |
+|---|---|---|---|
+| PUT | `/contracts/:id/cm-link` | `procurement.change_contract` | `{cmContractId, cmContractNumber}` (empty clears) |
+| PUT | `/purchase-orders/:id/contract` | `procurement.change_purchase_order` | `{contractId, cmContractId}` (empty clears) |
+
+`POST /purchase-orders` also takes `contractId` / `cmContractId`. A `contractId`
+must be with the PO's supplier and in its currency (400 otherwise), and live
+(not Draft, Terminated, Expired or Cancelled) with the order date inside its
+term (409 otherwise). Contracts read with `cmContractId`, `cmContractNumber`,
+`poCount` and `orderedTotal` (orders against them, rejected/cancelled left
+out). POs read with `contractId` and `cmContractId`; the latter is the PO's
+own, else its supplier contract's.
+
 ### 5.5 Notifications
 
 | Method | Path | Permission |
@@ -216,6 +239,16 @@ or `procurement.delete_*` codename.
 | GET | `/portal/me` | `procurement.view_own_po` or `procurement.view_own_invoice` |
 | GET | `/portal/purchase-orders` | `procurement.view_own_po` |
 | GET | `/portal/invoices` | `procurement.view_own_invoice` |
+| POST | `/portal/purchase-orders/:id/acknowledge` | `procurement.acknowledge_own_po` |
+| POST | `/portal/invoices` | `procurement.submit_own_invoice` |
+| POST | `/portal/purchase-orders/:id/delivery-notes` | `procurement.submit_own_delivery_note` |
+| GET | `/portal/delivery-notes` | `procurement.view_own_po` |
+| POST | `/portal/delivery-notes/:id/withdraw` | `procurement.submit_own_delivery_note` |
+| POST | `/portal/attachments` | any of `submit_own_invoice`, `submit_own_delivery_note`, `submit_own_quote` |
+| GET | `/portal/attachments`, `/portal/attachments/:id/url` | `view_own_po` or `view_own_invoice` |
+
+Staff side: `POST /invoices/:id/accept` and `POST /invoices/:id/reject-submission`
+(`procurement.change_invoice`), `GET /delivery-notes` (`procurement.view_seed`).
 
 Portal data is scoped by `vendors.platform_user_id` linked to the JWT `sub`.
 
@@ -228,6 +261,7 @@ Cross-service supplier portal also uses:
 | Method | Path | Permission |
 |---|---|---|
 | GET | `/admin/audit-logs` | `audit.view_api_log` |
+| POST | `/admin/vendors/republish` | `procurement.change_vendor` — re-sends `party.vendor.upserted` for every vendor with a party id (`{queued: n}`); run once after a new service starts mirroring suppliers (contract management) |
 
 > `/api/v1/admin/users`, `/admin/groups`, etc. return **410 Gone** in jwt mode.
 > Use iag-authentication admin APIs for IAM.

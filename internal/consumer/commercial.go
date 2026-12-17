@@ -12,6 +12,7 @@ import (
 	"github.com/segmentio/kafka-go"
 
 	"iag-procurement/backend/internal/events"
+	"iag-procurement/backend/internal/models"
 	"iag-procurement/backend/internal/repo"
 	"iag-procurement/backend/internal/signals"
 )
@@ -33,6 +34,11 @@ const pmPurchaseRequisitionSubmitted = "pm.purchase_requisition.submitted"
 // govRequisitionApproved is emitted by iag-contract-management when a governance
 // requisition completes its approval chain — procurement imports it for sourcing.
 const govRequisitionApproved = "contracts.requisition.approved"
+
+// govRequisitionConverted is emitted when contract-management converts that
+// requisition into a contract; the imported request records the contract and
+// can no longer be ordered here.
+const govRequisitionConverted = "contracts.requisition.converted"
 
 // maxHandleAttempts bounds in-process retries before a message is parked in the
 // DLQ so a poison message can't block the partition forever.
@@ -206,6 +212,12 @@ func (c *Commercial) handleMessage(ctx context.Context, payload []byte) error {
 		return c.handlePMPurchaseRequisition(ctx, evt)
 	case govRequisitionApproved:
 		return c.handleGovRequisitionApproved(ctx, evt)
+	case govRequisitionConverted:
+		return c.handleGovRequisitionConverted(ctx, evt)
+	case govContractSynced:
+		return c.handleGovContractSynced(ctx, evt)
+	case govContractRemoved:
+		return c.handleGovContractRemoved(ctx, evt)
 	default:
 		return nil
 	}
@@ -220,6 +232,56 @@ type govRequisitionData struct {
 	ProcurementMethod string  `json:"procurementMethod"`
 	BudgetCode        string  `json:"budgetCode"`
 	Department        string  `json:"department"`
+	PMProjectID       string  `json:"pmProjectId"`
+}
+
+type govConversionData struct {
+	RequisitionID  string `json:"requisitionId"`
+	No             string `json:"no"`
+	ContractID     string `json:"contractId"`
+	ContractNumber string `json:"contractNumber"`
+	PMProjectID    string `json:"pmProjectId"`
+}
+
+// handleGovRequisitionConverted records the contract an imported governance
+// requisition became. A requisition procurement never imported (dropped, or
+// approved before the import existed) has nothing to mark and is skipped.
+func (c *Commercial) handleGovRequisitionConverted(ctx context.Context, evt PlatformEvent) error {
+	if evt.ID != "" {
+		if done, err := c.procurement.IsEventProcessed(ctx, evt.ID); err != nil {
+			return err
+		} else if done {
+			return nil
+		}
+	}
+	var data govConversionData
+	if err := json.Unmarshal(evt.Data, &data); err != nil {
+		return err
+	}
+	key := strings.TrimSpace(data.No)
+	if key == "" {
+		key = strings.TrimSpace(data.RequisitionID)
+	}
+	if key == "" || (strings.TrimSpace(data.ContractID) == "" && strings.TrimSpace(data.ContractNumber) == "") {
+		return c.procurement.MarkEventProcessed(ctx, evt.ID) // malformed but not retryable
+	}
+	at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(evt.Time))
+	if err != nil {
+		at = time.Now().UTC()
+	}
+	id, err := c.procurement.RecordGovernanceConversion(ctx, repo.GovernanceConversion{
+		RequisitionRef: key, ContractID: data.ContractID, ContractNumber: data.ContractNumber,
+		PMProjectID: data.PMProjectID, At: at,
+	})
+	if errors.Is(err, repo.ErrNotFound) {
+		log.Printf("procurement: governance requisition %s converted to contract %s but was never imported; skipping", key, data.ContractNumber)
+		return c.procurement.MarkEventProcessed(ctx, evt.ID)
+	}
+	if err != nil {
+		return err
+	}
+	log.Printf("procurement: request %s (governance %s) converted to contract %s", id, key, data.ContractNumber)
+	return c.procurement.MarkEventProcessed(ctx, evt.ID)
 }
 
 // handleGovRequisitionApproved imports an approved contract-management governance
@@ -247,17 +309,25 @@ func (c *Commercial) handleGovRequisitionApproved(ctx context.Context, evt Platf
 	dept := strings.TrimSpace(data.Department)
 	budgetID, err := c.procurement.ResolveBudgetForDept(ctx, dept)
 	if errors.Is(err, repo.ErrNoBudget) {
-		// Permanent: retrying cannot create a budget. Dropped with the reason.
-		log.Printf("procurement: dropping request for dept %q: %v", dept, err)
-		return nil
+		// Imported without a budget rather than dropped: approval is then
+		// refused by the budget gate, and contract-management still receives
+		// an outcome (a rejection) instead of silence.
+		log.Printf("procurement: governance requisition %s for dept %q has no open budget; importing unbudgeted", key, dept)
+		budgetID, err = "", nil
 	}
 	if err != nil {
 		return err
 	}
-	row, err := c.procurement.ImportPMRequisition(
-		ctx, key, "", title, dept, "", "Medium", "Approved",
-		data.Estimate, "UGX", budgetID, strings.TrimSpace(data.Supplier), "", evt.ID,
-	)
+	// D3: contract-management's approval is context, not authority. The
+	// requisition lands Pending Approval and runs procurement's own approval,
+	// which is what books the pre-commit.
+	row, err := c.procurement.ImportPMRequisition(ctx, repo.PMImport{
+		PMID: key, Kind: repo.PMKindGovernance, Title: title, Dept: dept,
+		Priority: "Medium", Status: "Pending Approval", Total: data.Estimate, Currency: "UGX",
+		BudgetID: budgetID, Payee: strings.TrimSpace(data.Supplier), SourceEventID: evt.ID,
+		PMProjectID: strings.TrimSpace(data.PMProjectID),
+		Upstream:    &models.UpstreamApproval{System: "contract-management", Ref: key, ApprovedAt: strings.TrimSpace(evt.Time)},
+	})
 	if errors.Is(err, repo.ErrPMRequisitionExists) {
 		return c.procurement.MarkEventProcessed(ctx, evt.ID)
 	}
@@ -306,30 +376,31 @@ func (c *Commercial) handlePMPurchaseRequisition(ctx context.Context, evt Platfo
 	dept := strings.TrimSpace(data.Dept)
 	budgetID, err := c.procurement.ResolveBudgetForDept(ctx, dept)
 	if errors.Is(err, repo.ErrNoBudget) {
-		// Permanent: retrying cannot create a budget. Dropped with the reason.
-		log.Printf("procurement: dropping request for dept %q: %v", dept, err)
-		return nil
+		// Kept without a budget rather than dropped: procurement sets one
+		// before approval (approval refuses a requisition with none).
+		log.Printf("procurement: PM request for dept %q has no open budget; importing it unbudgeted", dept)
+		budgetID, err = "", nil
 	}
 	if err != nil {
 		return err
 	}
 
-	row, err := c.procurement.ImportPMRequisition(
-		ctx,
-		pmID,
-		strings.TrimSpace(data.WorkspaceOwnerUserID),
-		title,
-		dept,
-		strings.TrimSpace(data.Requester),
-		mapPMUrgency(data.Priority),
-		mapPMStatus(data.Status),
-		total,
-		strings.TrimSpace(data.Currency),
-		budgetID,
-		"", // a material request has no payee
-		strings.TrimSpace(data.Justification),
-		evt.ID,
-	)
+	row, err := c.procurement.ImportPMRequisition(ctx, repo.PMImport{
+		PMID:          pmID,
+		OwnerUserID:   strings.TrimSpace(data.WorkspaceOwnerUserID),
+		Kind:          repo.PMKindPurchase,
+		Upstream:      pmUpstream(data.Status, pmID, evt.Time),
+		Title:         title,
+		Dept:          dept,
+		Requester:     strings.TrimSpace(data.Requester),
+		Priority:      mapPMUrgency(data.Priority),
+		Status:        mapPMStatus(data.Status),
+		Total:         total,
+		Currency:      strings.TrimSpace(data.Currency),
+		BudgetID:      budgetID,
+		Justification: strings.TrimSpace(data.Justification), // a material request has no payee
+		SourceEventID: evt.ID,
+	})
 	if errors.Is(err, repo.ErrPMRequisitionExists) {
 		return c.procurement.MarkEventProcessed(ctx, evt.ID) // already imported
 	}
@@ -375,30 +446,32 @@ func (c *Commercial) handlePMRequisition(ctx context.Context, evt PlatformEvent)
 	dept := strings.TrimSpace(data.ForDept)
 	budgetID, err := c.procurement.ResolveBudgetForDept(ctx, dept)
 	if errors.Is(err, repo.ErrNoBudget) {
-		// Permanent: retrying cannot create a budget. Dropped with the reason.
-		log.Printf("procurement: dropping request for dept %q: %v", dept, err)
-		return nil
+		// Kept without a budget rather than dropped: procurement sets one
+		// before approval (approval refuses a requisition with none).
+		log.Printf("procurement: PM request for dept %q has no open budget; importing it unbudgeted", dept)
+		budgetID, err = "", nil
 	}
 	if err != nil {
 		return err
 	}
 
-	row, err := c.procurement.ImportPMRequisition(
-		ctx,
-		pmID,
-		strings.TrimSpace(data.WorkspaceOwnerUserID),
-		title,
-		dept,
-		strings.TrimSpace(data.RequestedBy),
-		mapPMUrgency(data.Urgency),
-		mapPMStatus(data.Status),
-		total,
-		strings.TrimSpace(data.Currency),
-		budgetID,
-		strings.TrimSpace(data.Payee),
-		strings.TrimSpace(data.Justification),
-		evt.ID,
-	)
+	row, err := c.procurement.ImportPMRequisition(ctx, repo.PMImport{
+		PMID:          pmID,
+		OwnerUserID:   strings.TrimSpace(data.WorkspaceOwnerUserID),
+		Kind:          repo.PMKindCash,
+		Upstream:      pmUpstream(data.Status, pmID, evt.Time),
+		Title:         title,
+		Dept:          dept,
+		Requester:     strings.TrimSpace(data.RequestedBy),
+		Priority:      mapPMUrgency(data.Urgency),
+		Status:        mapPMStatus(data.Status),
+		Total:         total,
+		Currency:      strings.TrimSpace(data.Currency),
+		BudgetID:      budgetID,
+		Payee:         strings.TrimSpace(data.Payee),
+		Justification: strings.TrimSpace(data.Justification),
+		SourceEventID: evt.ID,
+	})
 	if errors.Is(err, repo.ErrPMRequisitionExists) {
 		return c.procurement.MarkEventProcessed(ctx, evt.ID)
 	}
@@ -425,15 +498,25 @@ func mapPMUrgency(u string) string {
 	}
 }
 
+// mapPMStatus maps a PM status onto the status the import lands in. An upstream
+// "approved" lands Pending Approval (decision D3): procurement re-approves,
+// which is what books the budget pre-commit; pmUpstream records the PM
+// approval as context.
 func mapPMStatus(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "approved":
-		return "Approved"
 	case "draft":
 		return "Draft"
 	default:
 		return "Pending Approval"
 	}
+}
+
+// pmUpstream records a PM-side approval, or nil when PM had not approved.
+func pmUpstream(status, pmID, at string) *models.UpstreamApproval {
+	if !strings.EqualFold(strings.TrimSpace(status), "approved") {
+		return nil
+	}
+	return &models.UpstreamApproval{System: "project-management", Ref: pmID, ApprovedAt: strings.TrimSpace(at)}
 }
 
 func ParseBrokers(raw string) []string {

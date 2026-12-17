@@ -134,6 +134,22 @@ func migrationFiles() []string {
 		"035_budget_alerts.sql",
 		"036_budget_currency.sql",
 		"037_budget_control_fixes.sql",
+		"038_procurement_gap_phase0.sql",
+		"039_procurement_gap_budget_integrity.sql",
+		"040_procurement_gap_approval_controls.sql",
+		"041_procurement_gap_receipt_match.sql",
+		"042_procurement_gap_tender.sql",
+		"043_budget_alert_emails.sql",
+		"044_frontend_parity_fields.sql",
+		"045_budget_planning.sql",
+		"046_requisition_lines.sql",
+		"047_supplier_self_service.sql",
+		"048_contract_links.sql",
+		"049_supplier_contract_links.sql",
+		"050_audit_client_events.sql",
+		"051_vendor_codes.sql",
+		"052_backfill_document_numbers.sql",
+		"053_cm_contract_copies.sql",
 	}
 }
 

@@ -49,6 +49,11 @@ type Config struct {
 	KafkaCommercialTopic  string
 	KafkaSupplyChainTopic string
 	KafkaOperationsTopic  string
+	// LowStockRequisitions: warehouse low-stock reports raise restock
+	// requisitions (PROCUREMENT_LOW_STOCK_REQUISITIONS=true). Off by default.
+	LowStockRequisitions bool
+	// LowStockDept is charged when the warehouse names no using department.
+	LowStockDept          string
 	KafkaFleetTopic       string
 	KafkaFinanceTopic     string
 	KafkaConsumerGroup    string
@@ -187,6 +192,8 @@ func Load() (*Config, error) {
 		KafkaCommercialTopic:  getenv("KAFKA_COMMERCIAL_TOPIC", "iag.commercial"),
 		KafkaSupplyChainTopic: getenv("KAFKA_SUPPLY_CHAIN_TOPIC", "iag.supply-chain"),
 		KafkaOperationsTopic:  getenv("KAFKA_OPERATIONS_TOPIC", "iag.operations"),
+		LowStockRequisitions:  strings.EqualFold(os.Getenv("PROCUREMENT_LOW_STOCK_REQUISITIONS"), "true"),
+		LowStockDept:          strings.TrimSpace(os.Getenv("PROCUREMENT_LOW_STOCK_DEPT")),
 		KafkaFleetTopic:       getenv("KAFKA_FLEET_TOPIC", "iag.fleet"),
 		KafkaFinanceTopic:     getenv("KAFKA_FINANCE_TOPIC", "iag.finance"),
 		KafkaConsumerGroup:    getenv("KAFKA_CONSUMER_GROUP", "iag.procurement.commercial"),

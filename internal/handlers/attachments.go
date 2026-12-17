@@ -76,6 +76,12 @@ func (a *API) postAttachment(c *gin.Context) {
 	if req.OwnerType == "" {
 		req.OwnerType = "invoice"
 	}
+	a.createAttachment(c, req)
+}
+
+// createAttachment writes the row and answers with the presigned PUT. The
+// caller has bound and checked req.
+func (a *API) createAttachment(c *gin.Context, req attachmentCreateRequest) {
 	if req.Mime == "" {
 		req.Mime = "application/octet-stream"
 	}
@@ -119,7 +125,11 @@ func (a *API) listAttachments(c *gin.Context) {
 	// are both addressed by an id the caller chose - so a client that knows
 	// which kind it is asking about should be able to say so rather than
 	// filtering the other kind out on the far side.
-	ownerType := strings.TrimSpace(c.Query("ownerType"))
+	a.writeAttachmentList(c, ref, strings.TrimSpace(c.Query("ownerType")))
+}
+
+// writeAttachmentList answers with the attachments of one owner reference.
+func (a *API) writeAttachmentList(c *gin.Context, ref, ownerType string) {
 	rows, err := a.pool.Query(c.Request.Context(), `
 		SELECT id::text, owner_type, owner_ref, filename, mime, size_bytes,
 		       coalesce(uploaded_by,''), created_at, storage_key IS NULL
@@ -157,11 +167,18 @@ func (a *API) getAttachmentURL(c *gin.Context) {
 			"code": "STORAGE_UNCONFIGURED", "message": "object storage is not configured"}})
 		return
 	}
-	var key, filename string
+	a.writeAttachmentURL(c, c.Param("id"), nil)
+}
+
+// writeAttachmentURL answers with a download URL for one attachment. allow,
+// when set, sees the attachment's owner and refuses with a 404 by returning
+// false.
+func (a *API) writeAttachmentURL(c *gin.Context, id string, allow func(ownerType, ownerRef string) bool) {
+	var key, filename, ownerType, ownerRef string
 	err := a.pool.QueryRow(c.Request.Context(), `
-		SELECT coalesce(storage_key,''), filename FROM public.attachments
-		 WHERE id = $1 AND owner_service = 'procurement'`, c.Param("id")).Scan(&key, &filename)
-	if err != nil {
+		SELECT coalesce(storage_key,''), filename, owner_type, owner_ref FROM public.attachments
+		 WHERE id = $1 AND owner_service = 'procurement'`, id).Scan(&key, &filename, &ownerType, &ownerRef)
+	if err != nil || (allow != nil && !allow(ownerType, ownerRef)) {
 		c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"code": "NOT_FOUND", "message": "attachment not found"}})
 		return
 	}

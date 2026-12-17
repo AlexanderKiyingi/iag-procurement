@@ -1,0 +1,200 @@
+package repo
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"iag-procurement/backend/internal/models"
+)
+
+// Requisition line items (migration 046, frontend plan decision D1).
+//
+// Lines are optional. When a requisition carries lines with estimated prices,
+// its total is their sum, so the budget check and pre-commit see what the
+// lines add up to. Lines are part of the money a requisition asks for: once
+// approval has frozen the requisition they cannot change, like its total.
+
+// RequisitionLineInput is one line as the form sends it.
+type RequisitionLineInput struct {
+	ItemID       string  `json:"itemId"`
+	Description  string  `json:"description"`
+	Qty          float64 `json:"qty"`
+	UOM          string  `json:"uom"`
+	EstUnitPrice float64 `json:"estUnitPrice"`
+}
+
+// requisitionLinesTotal is Σ qty × estUnitPrice, rounded to cents; ok is
+// false when no line carries a price, so the typed total stands.
+func requisitionLinesTotal(lines []RequisitionLineInput) (float64, bool) {
+	sum, priced := 0.0, false
+	for _, l := range lines {
+		if l.EstUnitPrice > 0 {
+			priced = true
+		}
+		sum += l.Qty * l.EstUnitPrice
+	}
+	return math.Round(sum*100) / 100, priced
+}
+
+// validateRequisitionLines checks lines before anything is written.
+func validateRequisitionLines(lines []RequisitionLineInput) error {
+	if len(lines) > 200 {
+		return fmt.Errorf("%w: a requisition takes at most 200 lines", ErrInvalidArgument)
+	}
+	for i, l := range lines {
+		if strings.TrimSpace(l.ItemID) == "" && strings.TrimSpace(l.Description) == "" {
+			return fmt.Errorf("%w: line %d needs an item or a description", ErrInvalidArgument, i+1)
+		}
+		if !(l.Qty > 0) {
+			return fmt.Errorf("%w: line %d: qty must be above zero", ErrInvalidArgument, i+1)
+		}
+		if l.EstUnitPrice < 0 || math.IsNaN(l.EstUnitPrice) {
+			return fmt.Errorf("%w: line %d: estUnitPrice cannot be negative", ErrInvalidArgument, i+1)
+		}
+	}
+	return nil
+}
+
+// totalFromLines returns the total to store: the lines' sum when they are
+// priced, else the typed total.
+func totalFromLines(lines *[]RequisitionLineInput, typed *float64) *float64 {
+	if lines == nil {
+		return typed
+	}
+	if sum, ok := requisitionLinesTotal(*lines); ok {
+		return &sum
+	}
+	return typed
+}
+
+// replaceRequisitionLines swaps a requisition's lines for lines (none clears
+// them). A catalogue item fills a blank description and unit.
+func replaceRequisitionLines(ctx context.Context, tx pgx.Tx, reqID string, lines []RequisitionLineInput) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM requisition_lines WHERE requisition_id = $1::uuid`, reqID); err != nil {
+		return err
+	}
+	for i, l := range lines {
+		item := strings.TrimSpace(l.ItemID)
+		desc, uom := strings.TrimSpace(l.Description), strings.TrimSpace(l.UOM)
+		if item != "" {
+			var name, itemUOM string
+			err := tx.QueryRow(ctx, `SELECT name, uom FROM items WHERE id::text = $1`, item).Scan(&name, &itemUOM)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("%w: line %d: item %s does not exist", ErrInvalidArgument, i+1, item)
+			}
+			if err != nil {
+				return err
+			}
+			if desc == "" {
+				desc = name
+			}
+			if uom == "" {
+				uom = itemUOM
+			}
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO requisition_lines (requisition_id, line_no, item_id, description, qty, uom, est_unit_price)
+			VALUES ($1::uuid, $2, NULLIF($3, '')::uuid, $4, $5, $6, $7)`,
+			reqID, i+1, item, desc, l.Qty, uom, l.EstUnitPrice); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// attachRequisitionLines fills Lines on each requisition (an empty slice when
+// it has none).
+func attachRequisitionLines(ctx context.Context, q querier, rs []*models.Requisition) error {
+	if len(rs) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(rs))
+	byID := map[string][]*models.Requisition{}
+	for _, r := range rs {
+		r.Lines = []models.RequisitionLine{}
+		ids = append(ids, r.ID)
+		byID[r.ID] = append(byID[r.ID], r)
+	}
+	rows, err := q.Query(ctx, `
+		SELECT requisition_id::text, id::text, line_no, COALESCE(item_id::text, ''), description, qty::float8, uom, est_unit_price::float8
+		FROM requisition_lines WHERE requisition_id = ANY($1::text[]::uuid[])
+		ORDER BY requisition_id, line_no`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var reqID string
+		var l models.RequisitionLine
+		if err := rows.Scan(&reqID, &l.ID, &l.LineNo, &l.ItemID, &l.Description, &l.Qty, &l.UOM, &l.EstUnitPrice); err != nil {
+			return err
+		}
+		l.EstTotal = math.Round(l.Qty*l.EstUnitPrice*100) / 100
+		for _, r := range byID[reqID] {
+			r.Lines = append(r.Lines, l)
+		}
+	}
+	return rows.Err()
+}
+
+// requisitionRfqLines are a requisition's lines as RFQ lines (nil when it has
+// none), for an RFQ raised without lines of its own.
+func requisitionRfqLines(ctx context.Context, tx pgx.Tx, reqID string) ([]RfqLineInput, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT COALESCE(item_id::text, ''), description, qty::float8, uom
+		FROM requisition_lines WHERE requisition_id::text = $1 ORDER BY line_no`, reqID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RfqLineInput
+	for rows.Next() {
+		var l RfqLineInput
+		if err := rows.Scan(&l.ItemID, &l.Description, &l.Qty, &l.UOM); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// sameRequisitionLines reports whether lines match what is stored, so a form
+// that sends the lines back unchanged is not taken for an edit.
+func sameRequisitionLines(ctx context.Context, tx pgx.Tx, reqID string, lines []RequisitionLineInput) (bool, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT COALESCE(item_id::text, ''), description, qty::float8, uom, est_unit_price::float8
+		FROM requisition_lines WHERE requisition_id = $1::uuid ORDER BY line_no`, reqID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	i := 0
+	for rows.Next() {
+		var item, desc, uom string
+		var qty, price float64
+		if err := rows.Scan(&item, &desc, &qty, &uom, &price); err != nil {
+			return false, err
+		}
+		if i >= len(lines) {
+			return false, rows.Err()
+		}
+		l := lines[i]
+		i++
+		if strings.TrimSpace(l.ItemID) != item || l.Qty != qty || l.EstUnitPrice != price {
+			return false, nil
+		}
+		// A blank description or unit was filled from the item on save.
+		if d := strings.TrimSpace(l.Description); d != "" && d != desc {
+			return false, nil
+		}
+		if u := strings.TrimSpace(l.UOM); u != "" && u != uom {
+			return false, nil
+		}
+	}
+	return i == len(lines), rows.Err()
+}

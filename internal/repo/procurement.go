@@ -79,7 +79,7 @@ func newDocNo(prefix string) string {
 }
 
 // CreateRequisition inserts a requisition and an audit trail row.
-func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, requester, priority, status string, neededBy *time.Time, total float64, currency, budgetID, notes, auditUser string) (*models.Requisition, error) {
+func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, requester, priority, status string, neededBy *time.Time, total float64, currency, budgetID, notes, auditUser string, assignment ...RequisitionAssignment) (*models.Requisition, error) {
 	currency = currencyOrBase(currency) // blank = platform base (was USD)
 	if priority == "" {
 		priority = "Medium"
@@ -87,9 +87,22 @@ func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, reques
 	if status == "" {
 		status = "Pending Approval"
 	}
+	if a := firstAssignment(assignment); a.Lines != nil {
+		if err := validateRequisitionLines(*a.Lines); err != nil {
+			return nil, err
+		}
+		total = *totalFromLines(a.Lines, &total)
+	}
 	docNo := newDocNo("PR-2026")
 	now := time.Now().UTC()
 	createdDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+
+	// Budget: resolved from the dept when omitted; a named one must be the
+	// dept's own unless the caller may charge other departments (D2).
+	budgetID, err := p.resolveRequisitionBudget(ctx, p.pool, dept, budgetID)
+	if err != nil {
+		return nil, err
+	}
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -103,6 +116,9 @@ func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, reques
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
 		docNo, title, dept, requester, priority, status, createdDay, neededBy, total, currency, budgetID, strings.TrimSpace(notes),
 	).Scan(&id); err != nil {
+		return nil, err
+	}
+	if err := applyRequisitionAssignment(ctx, tx, id, firstAssignment(assignment)); err != nil {
 		return nil, err
 	}
 
@@ -124,6 +140,7 @@ func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, reques
 
 	out := models.Requisition{
 		ID:        id,
+		DocNo:     docNo,
 		Title:     title,
 		Dept:      dept,
 		Requester: requester,
@@ -138,11 +155,14 @@ func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, reques
 	if neededBy != nil {
 		out.NeededBy = neededBy.UTC().Format("2006-01-02")
 	}
+	if err := attachRequisitionAssignments(ctx, p.pool, []*models.Requisition{&out}); err != nil {
+		return nil, err
+	}
 	return &out, nil
 }
 
 // CreatePurchaseOrder inserts a PO, line items, vendor open_po bump, and audit row.
-func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, currency, budgetID, requisitionID string, expectedDate *time.Time, lines []models.PoLine, auditUser string) (*models.Po, error) {
+func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, currency, budgetID, requisitionID string, expectedDate *time.Time, lines []models.PoLine, auditUser string, extras ...POContractLink) (*models.Po, error) {
 	if len(lines) == 0 {
 		return nil, fmt.Errorf("at least one line item is required")
 	}
@@ -171,6 +191,9 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 	} else if suspended {
 		return nil, ErrSupplierSuspended
 	}
+	if err := assertRequisitionOrderable(ctx, tx, requisitionID); err != nil {
+		return nil, err
+	}
 
 	var id string
 	if err := tx.QueryRow(ctx, `
@@ -179,6 +202,12 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 		docNo, vendorID, title, total, currency, status, createdDay, expectedDate, budgetID, strings.TrimSpace(requisitionID), auditUser,
 	).Scan(&id); err != nil {
 		return nil, err
+	}
+
+	if len(extras) > 0 {
+		if err := setPOContract(ctx, tx, id, vendorID, currency, createdDay, extras[0]); err != nil {
+			return nil, err
+		}
 	}
 
 	// Link the PO back to its source requisition and advance the requisition
@@ -217,7 +246,7 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 
 	// Stage 2: book the firm encumbrance (and liquidate the source requisition's
 	// pre-encumbrance, if any) atomically with the PO.
-	if err := p.applyPOEncumbrance(ctx, tx, id, budgetID, requisitionID, total); err != nil {
+	if err := p.applyPOEncumbrance(ctx, tx, id, budgetID, requisitionID, money(total)); err != nil {
 		return nil, err
 	}
 
@@ -227,6 +256,7 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 
 	out := models.Po{
 		ID:            id,
+		DocNo:         docNo,
 		VendorID:      vendorID,
 		Title:         title,
 		Total:         total,
@@ -240,6 +270,11 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 	}
 	if expectedDate != nil {
 		out.ExpectedDate = expectedDate.UTC().Format("2006-01-02")
+	}
+	// The committed PO read back carries baseTotal and the approval position;
+	// a read failure after commit still returns what was written.
+	if full, err := p.GetPurchaseOrder(ctx, id); err == nil {
+		return full, nil
 	}
 	return &out, nil
 }

@@ -5,7 +5,9 @@ import "encoding/json"
 // JSON field names match procurement-web/lib/types.ts (SeedData).
 
 type Vendor struct {
-	ID         string  `json:"id"`
+	ID string `json:"id"`
+	// Code is the readable vendor code (V-0001), migration 051.
+	Code       string  `json:"code"`
 	Name       string  `json:"name"`
 	Logo       string  `json:"logo"`
 	Category   string  `json:"category"`
@@ -58,8 +60,24 @@ type Budget struct {
 	PeriodClosedAt string  `json:"periodClosedAt,omitempty"`
 }
 
+// RequisitionLine is one line a requisition asks for (migration 046).
+// EstTotal is Qty × EstUnitPrice.
+type RequisitionLine struct {
+	ID           string  `json:"id"`
+	LineNo       int     `json:"lineNo"`
+	ItemID       string  `json:"itemId"`
+	Description  string  `json:"description"`
+	Qty          float64 `json:"qty"`
+	UOM          string  `json:"uom"`
+	EstUnitPrice float64 `json:"estUnitPrice"`
+	EstTotal     float64 `json:"estTotal"`
+}
+
 type Requisition struct {
-	ID        string  `json:"id"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo     string  `json:"docNo"`
 	Title     string  `json:"title"`
 	Dept      string  `json:"dept"`
 	Requester string  `json:"requester"`
@@ -78,6 +96,27 @@ type Requisition struct {
 	PMRequisitionID string `json:"pmRequisitionId,omitempty"`
 	// Notes is the requester's free text (migration 032).
 	Notes string `json:"notes"`
+	// Work assignment (migration 044): the buyer working the requisition and
+	// their next step. Not an approval, so editable in any status. "" = unset;
+	// NextActionDue is YYYY-MM-DD like the other dates.
+	Buyer         string `json:"buyer"`
+	NextAction    string `json:"nextAction"`
+	NextActionDue string `json:"nextActionDue"`
+	// PlanItemID is the procurement plan item this request fulfils (migration
+	// 045); "" when it is unplanned.
+	PlanItemID string `json:"planItemId"`
+	// PMProjectID is the Project Management project the request is for, when
+	// it came from contract-management with one (migration 048).
+	PMProjectID string `json:"pmProjectId,omitempty"`
+	// ContractID / ContractNumber / ConvertedToContractAt: the
+	// contract-management contract this request was converted into. A
+	// converted request is bought against that contract, not ordered here.
+	ContractID            string `json:"contractId,omitempty"`
+	ContractNumber        string `json:"contractNumber,omitempty"`
+	ConvertedToContractAt string `json:"convertedToContractAt,omitempty"`
+	// Lines are the requisition's line items (migration 046), in order; empty
+	// when it asks for one estimated total.
+	Lines []RequisitionLine `json:"lines"`
 	// OriginSystem and OriginRef name the request this requisition was raised
 	// from in another service — fleet, operations, project manager — and its
 	// reference there (migration 016). Stored by every intake consumer, never
@@ -85,31 +124,87 @@ type Requisition struct {
 	// was fleet request FREQ-123.
 	OriginSystem string `json:"originSystem,omitempty"`
 	OriginRef    string `json:"originRef,omitempty"`
+	// UpstreamApproval records an approval the request already carried in the
+	// system it came from (project management, contract-management). It is
+	// context only: the requisition still runs procurement's own approval.
+	UpstreamApproval *UpstreamApproval `json:"upstreamApproval,omitempty"`
+}
+
+// UpstreamApproval is the approval a requisition carried when it was imported.
+type UpstreamApproval struct {
+	System     string `json:"system"`
+	Ref        string `json:"ref"`
+	ApprovedBy string `json:"approvedBy,omitempty"`
+	ApprovedAt string `json:"approvedAt,omitempty"`
 }
 
 type Rfq struct {
-	ID             string   `json:"id"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo          string   `json:"docNo"`
 	Title          string   `json:"title"`
 	Status         string   `json:"status"`
 	DueDate        string   `json:"dueDate"`
 	CreatedAt      string   `json:"createdAt"`
 	WinnerVendor   *string  `json:"winnerVendor"`
 	InvitedVendors []string `json:"invitedVendors"`
+	// InvitedVendorIDs is InvitedVendors under the name the tender UI uses.
+	InvitedVendorIDs []string `json:"invitedVendorIds"`
 	// RequisitionID is the source requisition this RFQ was raised for. Stored
 	// since migration 013 but never returned until now.
 	RequisitionID string `json:"requisitionId,omitempty"`
+	// Migration 042 (full tender). Lines are what is being sourced. Sealed RFQs
+	// hide quote prices from buyers until SealedUntil (end of the due date).
+	Lines              []RfqLine `json:"lines"`
+	Sealed             bool      `json:"sealed"`
+	SealedUntil        *string   `json:"sealedUntil"`
+	AwardJustification string    `json:"awardJustification,omitempty"`
+	AwardedQuoteID     *string   `json:"awardedQuoteId,omitempty"`
 }
 
-// RfqQuote is a buyer-recorded vendor quote against an RFQ.
+// RfqLine is one line of an RFQ.
+type RfqLine struct {
+	ID          string  `json:"id"`
+	ItemID      *string `json:"itemId,omitempty"`
+	Description string  `json:"description"`
+	Qty         float64 `json:"qty"`
+	UOM         string  `json:"uom"`
+}
+
+// RfqQuote is a vendor quote against an RFQ, entered by a buyer or submitted
+// by the vendor through the portal.
 type RfqQuote struct {
-	ID        string  `json:"id"`
-	RfqID     string  `json:"rfqId"`
-	VendorID  string  `json:"vendorId"`
-	Amount    float64 `json:"amount"`
-	Currency  string  `json:"currency"`
-	Notes     string  `json:"notes"`
-	CreatedAt string  `json:"createdAt"`
-	CreatedBy string  `json:"createdBy"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo    string `json:"docNo"`
+	RfqID    string `json:"rfqId"`
+	VendorID string `json:"vendorId"`
+	// Amount is the sum of unitPrice × qty over the lines (the entered amount
+	// on a legacy quote with no lines). Null to buyers while the RFQ is sealed.
+	Amount    *float64       `json:"amount"`
+	Currency  string         `json:"currency"`
+	Notes     string         `json:"notes"`
+	CreatedAt string         `json:"createdAt"`
+	CreatedBy string         `json:"createdBy"`
+	Lines     []RfqQuoteLine `json:"lines"`
+	// SealedUntil is set while the prices are hidden (RFQ due date end, UTC).
+	SealedUntil *string `json:"sealedUntil"`
+	SubmittedBy string  `json:"submittedBy"`
+	SubmittedAt string  `json:"submittedAt"`
+}
+
+// RfqQuoteLine is a quote's offer for one RFQ line. UnitPrice is null to
+// buyers while the RFQ is sealed.
+type RfqQuoteLine struct {
+	RfqLineID    string   `json:"rfqLineId"`
+	UnitPrice    *float64 `json:"unitPrice"`
+	Qty          float64  `json:"qty"`
+	LeadTimeDays *int     `json:"leadTimeDays,omitempty"`
+	// NoBid marks a line the supplier declined (migration 047): no price,
+	// qty 0, left out of the amount, evaluation and award.
+	NoBid bool `json:"noBid,omitempty"`
 }
 
 type PoLine struct {
@@ -120,7 +215,10 @@ type PoLine struct {
 }
 
 type Po struct {
-	ID            string   `json:"id"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo         string   `json:"docNo"`
 	VendorID      string   `json:"vendorId"`
 	Title         string   `json:"title"`
 	Total         float64  `json:"total"`
@@ -131,13 +229,52 @@ type Po struct {
 	ExpectedDate  string   `json:"expectedDate"`
 	BudgetID      string   `json:"budgetId"`
 	Items         []PoLine `json:"items"`
+	// Agreed payment terms and method (migration 044), set on PATCH or carried
+	// from the RFQ award. "" = unset.
+	PaymentTerms string `json:"paymentTerms"`
+	// Migration 047: the supplier's answer to the order through the portal.
+	// AckStatus is "" (no answer yet), "Accepted" or "Declined"; AckNote is
+	// the reason given; AckAt is RFC 3339.
+	AckStatus     string `json:"ackStatus"`
+	AckNote       string `json:"ackNote"`
+	AckAt         string `json:"ackAt"`
+	PaymentMethod string `json:"paymentMethod"`
 	// RequisitionID is the source requisition this PO fulfils. Stored since
 	// migration 013 but never returned until now.
 	RequisitionID string `json:"requisitionId,omitempty"`
+	// ContractID is the supplier contract the PO is ordered against;
+	// CMContractID the contract-management contract it falls under (its own,
+	// else its supplier contract's). Migration 049.
+	ContractID   string `json:"contractId"`
+	CMContractID string `json:"cmContractId"`
+	// BaseTotal is Total in the base currency, at the PO's frozen FX rate (or
+	// the current one when it was never stamped). Null when no rate is known.
+	BaseTotal *float64 `json:"baseTotal"`
+	// Approval is the tiered approval position (same object as
+	// GET /purchase-orders/:id/approval). Omitted where it was not loaded.
+	Approval *POApproval `json:"approval,omitempty"`
+}
+
+// POSignature is one tier signature on a purchase order.
+type POSignature struct {
+	Tier int    `json:"tier"`
+	By   string `json:"by"`
+	At   string `json:"at"`
+	Note string `json:"note"`
+}
+
+// POApproval is a PO's position in the tiered flow.
+type POApproval struct {
+	RequiredTiers []int         `json:"requiredTiers"`
+	Signed        []POSignature `json:"signed"`
+	Complete      bool          `json:"complete"`
 }
 
 type Grn struct {
-	ID           string    `json:"id"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo        string    `json:"docNo"`
 	PoID         *string   `json:"poId"`
 	VendorID     string    `json:"vendorId"`
 	ReceivedDate string    `json:"receivedDate"`
@@ -161,7 +298,10 @@ type GrnLine struct {
 }
 
 type Invoice struct {
-	ID            string   `json:"id"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo         string   `json:"docNo"`
 	InvoiceNo     *string  `json:"invoiceNo,omitempty"`
 	VendorID      string   `json:"vendorId"`
 	PoID          *string  `json:"poId"`
@@ -178,10 +318,35 @@ type Invoice struct {
 	// PO/invoice amount difference; approval past the tolerance requires it.
 	VarianceResolution string `json:"varianceResolution"`
 	DueDate            string `json:"dueDate,omitempty"`
+	// AmountPaid is the cumulative settlement finance has reported
+	// (finance.payment.made). Status reads "Part paid" until it covers Amount.
+	AmountPaid float64 `json:"amountPaid"`
+	// Migration 041. Quantity is the invoiced quantity (null when not given);
+	// VatAmount/TaxCode split input VAT in finance. Amount stays gross.
+	Quantity  *float64 `json:"quantity"`
+	VatAmount float64  `json:"vatAmount"`
+	TaxCode   string   `json:"taxCode"`
+	// Inputs of the last three-way match: the received value of the PO, what
+	// other invoices on the PO already claim, and the vendor/currency checks.
+	ReceivedValue    float64 `json:"receivedValue"`
+	InvoicedToDate   float64 `json:"invoicedToDate"`
+	VendorMismatch   bool    `json:"vendorMismatch"`
+	CurrencyMismatch bool    `json:"currencyMismatch"`
+	ApprovedAt       string  `json:"approvedAt,omitempty"`
+	ApprovedBy       string  `json:"approvedBy,omitempty"`
+	// Migration 047. SubmittedVia is "portal" for an invoice the supplier
+	// submitted (status "Submitted by Supplier" until a buyer accepts or
+	// rejects it), else "buyer". ReviewNote is the buyer's reason on reject.
+	SubmittedVia string `json:"submittedVia"`
+	SupplierNote string `json:"supplierNote"`
+	ReviewNote   string `json:"reviewNote"`
 }
 
 type Contract struct {
-	ID        string  `json:"id"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo     string  `json:"docNo"`
 	VendorID  string  `json:"vendorId"`
 	Title     string  `json:"title"`
 	StartDate string  `json:"startDate"`
@@ -192,10 +357,32 @@ type Contract struct {
 	// CommittedVolume is the volume the contract binds the vendor to
 	// (migration 032).
 	CommittedVolume float64 `json:"committedVolume"`
+	// Notes (migration 041) is free text from the contract form.
+	Notes string `json:"notes"`
+	// CMContractID / CMContractNumber: the contract-management contract this
+	// supplier agreement sits under (migration 049), empty when none.
+	CMContractID     string `json:"cmContractId"`
+	CMContractNumber string `json:"cmContractNumber"`
+	// Source is "contract-management" for a copy of a Contract Management
+	// contract (migration 053), "" for procurement's own. A copy's title,
+	// dates, value, currency and status are Contract Management's and
+	// read-only here; its supplier is matched, or picked here when none was.
+	Source string `json:"source"`
+	// CMContractor / CMPartyID: the contractor named in Contract Management,
+	// and its supplier party, on a copy.
+	CMContractor string `json:"cmContractor"`
+	CMPartyID    string `json:"cmPartyId"`
+	// POCount / OrderedTotal: purchase orders raised against this contract
+	// (rejected and cancelled ones left out), totals in the contract currency.
+	POCount      int     `json:"poCount"`
+	OrderedTotal float64 `json:"orderedTotal"`
 }
 
 type Payment struct {
-	ID          string  `json:"id"`
+	ID string `json:"id"`
+	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
+	// legacy rows whose number was lost in migration 027.
+	DocNo       string  `json:"docNo"`
 	InvoiceID   string  `json:"invoiceId"`
 	VendorID    string  `json:"vendorId"`
 	Amount      float64 `json:"amount"`
@@ -228,4 +415,33 @@ type SeedData struct {
 	Contracts    []Contract    `json:"contracts"`
 	Payments     []Payment     `json:"payments"`
 	Audit        []AuditEntry  `json:"audit"`
+}
+
+// DeliveryNote is what a supplier says it shipped against an order (migration
+// 047). Status: Submitted, Received (a goods receipt was raised from it, GrnID)
+// or Withdrawn.
+type DeliveryNote struct {
+	ID          string             `json:"id"`
+	DocNo       string             `json:"docNo"`
+	VendorID    string             `json:"vendorId"`
+	VendorName  string             `json:"vendorName"`
+	PoID        string             `json:"poId"`
+	PoDocNo     string             `json:"poDocNo"`
+	SupplierRef string             `json:"supplierRef"`
+	ShipDate    string             `json:"shipDate"`
+	Carrier     string             `json:"carrier"`
+	Tracking    string             `json:"tracking"`
+	Notes       string             `json:"notes"`
+	Status      string             `json:"status"`
+	GrnID       *string            `json:"grnId"`
+	CreatedAt   string             `json:"createdAt"`
+	Lines       []DeliveryNoteLine `json:"lines"`
+}
+
+// DeliveryNoteLine is one shipped item.
+type DeliveryNoteLine struct {
+	LineNo   int     `json:"lineNo"`
+	ItemID   string  `json:"itemId"`
+	ItemName string  `json:"itemName"`
+	Qty      float64 `json:"qty"`
 }
