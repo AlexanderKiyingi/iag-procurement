@@ -95,4 +95,59 @@ func TestInboundRequests(t *testing.T) {
 	if _, created, err := p.RaiseLowStockRequisition(ctx, LowStock{SKU: "LS-NONE", Qty: 50, MinQty: 10}, "", "evt-6", now); err != nil || created {
 		t.Fatalf("not low: created=%v err=%v", created, err)
 	}
+
+	// Restocks are per (SKU, department): two departments short of the same
+	// SKU each get one; the same department (any case or spacing) gets one.
+	sku3 := "LS-" + strings.ToUpper(uuid.NewString()[:6])
+	deptA := "FLT" + strings.ToUpper(uuid.NewString()[:6])
+	deptB := "MNT" + strings.ToUpper(uuid.NewString()[:6])
+	short := func(dept string) LowStock { return LowStock{SKU: sku3, Qty: 2, MinQty: 10, Department: dept} }
+	ra, created, err := p.RaiseLowStockRequisition(ctx, short(deptA), "Stores", "evt-7", now)
+	if err != nil || !created || ra.Dept != deptA {
+		t.Fatalf("dept A: %+v %v %v", ra, created, err)
+	}
+	rb, created, err := p.RaiseLowStockRequisition(ctx, short(deptB), "Stores", "evt-8", now)
+	if err != nil || !created || rb.Dept != deptB || rb.DocNo == ra.DocNo {
+		t.Fatalf("dept B, same SKU: %+v %v %v", rb, created, err)
+	}
+	if _, created, err := p.RaiseLowStockRequisition(ctx, short(" "+strings.ToLower(deptA)+" "), "Stores", "evt-9", now.AddDate(0, 1, 0)); err != nil || created {
+		t.Fatalf("dept A again while open: created=%v err=%v", created, err)
+	}
+	// The fallback department is its own key too.
+	rf, created, err := p.RaiseLowStockRequisition(ctx, short(""), "Stores", "evt-10", now)
+	if err != nil || !created || rf.Dept != "Stores" {
+		t.Fatalf("fallback dept, same SKU: %+v %v %v", rf, created, err)
+	}
+	if _, created, err := p.RaiseLowStockRequisition(ctx, short("stores"), "", "evt-11", now); err != nil || created {
+		t.Fatalf("named dept equal to fallback while open: created=%v err=%v", created, err)
+	}
+	// Closed, deptA's monthly limit still holds; deptB's open one is untouched.
+	if _, err := pool.Exec(ctx, `UPDATE requisitions SET status = 'Closed' WHERE id = $1::uuid`, ra.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, created, err := p.RaiseLowStockRequisition(ctx, short(deptA), "", "evt-12", now); err != nil || created {
+		t.Fatalf("dept A same month after close: created=%v err=%v", created, err)
+	}
+	if _, created, err := p.RaiseLowStockRequisition(ctx, short(deptB), "", "evt-13", now.AddDate(0, 1, 0)); err != nil || created {
+		t.Fatalf("dept B while open: created=%v err=%v", created, err)
+	}
+	if _, created, err := p.RaiseLowStockRequisition(ctx, short(deptA), "", "evt-14", now.AddDate(0, 1, 0)); err != nil || !created {
+		t.Fatalf("dept A next month: created=%v err=%v", created, err)
+	}
+
+	// A restock raised before the per-department split (ref without the
+	// department) still counts for its own department, and only for it.
+	sku4 := "LS-" + strings.ToUpper(uuid.NewString()[:6])
+	if _, err := p.CreateInboundRequest(ctx, InboundRequest{
+		OriginSystem: OriginWarehouse, OriginRef: "lowstock:" + sku4 + ":" + now.Format("2006-01"),
+		Title: "Restock " + sku4, Dept: deptA, Requester: "Warehouse low-stock check",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, created, err := p.RaiseLowStockRequisition(ctx, LowStock{SKU: sku4, Qty: 1, MinQty: 5, Department: deptA}, "", "evt-15", now); err != nil || created {
+		t.Fatalf("legacy open restock, same dept: created=%v err=%v", created, err)
+	}
+	if _, created, err := p.RaiseLowStockRequisition(ctx, LowStock{SKU: sku4, Qty: 1, MinQty: 5, Department: deptB}, "", "evt-16", now); err != nil || !created {
+		t.Fatalf("legacy restock, other dept: created=%v err=%v", created, err)
+	}
 }
