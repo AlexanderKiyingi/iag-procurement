@@ -228,7 +228,7 @@ func TestFleetFuelWithoutBudgetIsImportedNotDropped(t *testing.T) {
 	}
 }
 
-func TestFleetFuelBlankDeptChargesMaint(t *testing.T) {
+func TestFleetFuelBlankDeptChargesFleet(t *testing.T) {
 	ctx, pool, _, c := fleetFuelHarness(t)
 	ref := "FREQ-" + uuid.NewString()
 	if err := c.handle(ctx, fleetEvent(t, fuelRequestApproved, map[string]string{
