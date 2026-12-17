@@ -161,16 +161,16 @@ func (p *Procurement) SettleFleetFuelRequisition(ctx context.Context, s FleetFue
 	detail := fmt.Sprintf("fuel drawn for %s: %s %.2f %s (requisition %.2f %s, was %s)",
 		s.OriginRef, s.DocumentRef, s.Amount, s.Currency, req.Total, req.Currency, req.Status)
 	budgetID := strings.TrimSpace(req.BudgetID)
-	baseAmount := s.Amount
+	baseAmount := money(s.Amount)
 	rateKnown := true
-	if cur := currencyOrBase(s.Currency); !strings.EqualFold(cur, BaseCurrency()) && s.Amount > 0 {
+	if cur := currencyOrBase(s.Currency); !strings.EqualFold(cur, BaseCurrency()) && baseAmount.IsPositive() {
 		rate, ok, err := p.lookupFXRateToBase(ctx, tx, cur)
 		if err != nil {
 			return false, err
 		}
 		rateKnown = ok
 		if ok {
-			baseAmount = toBaseAmount(s.Amount, rate)
+			baseAmount = toBaseAmount(money(s.Amount), rate)
 		}
 	}
 	switch {
@@ -179,7 +179,7 @@ func (p *Procurement) SettleFleetFuelRequisition(ctx context.Context, s FleetFue
 	case !rateKnown:
 		detail += fmt.Sprintf("; no %s→%s rate, spend not booked to the envelope",
 			currencyOrBase(s.Currency), BaseCurrency())
-	case baseAmount > 0:
+	case baseAmount.IsPositive():
 		tag, err := tx.Exec(ctx, `
 			UPDATE budgets
 			SET spent = spent + $2,
