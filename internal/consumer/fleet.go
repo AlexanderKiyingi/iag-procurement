@@ -29,9 +29,9 @@ const (
 )
 
 // fleetFuelDefaultDept is where a fuel request with no requesting department is
-// charged. "fleet" resolves to MAINT, the cost centre finance books fleet fuel
-// to by default, so the reservation and the payable land on the same envelope.
-const fleetFuelDefaultDept = "MAINT"
+// charged: FLEET, the cost centre finance books fleet fuel to by default, so
+// the reservation and the payable land on the same envelope.
+const fleetFuelDefaultDept = "FLEET"
 
 type FleetConfig struct {
 	Brokers []string

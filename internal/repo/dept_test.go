@@ -4,7 +4,10 @@ import "testing"
 
 func TestCanonicalDeptCode(t *testing.T) {
 	cases := []struct{ in, want string }{
-		{"fleet", "MAINT"},
+		{"fleet", "FLEET"},
+		{"fleet-maintenance", "FLEET"},
+		{"Fleet", "FLEET"},
+		{"maintenance", "MAINT"},
 		{"Production", "PROD"},
 		{"PROD", "PROD"},
 		{"quality control", "QC"},
