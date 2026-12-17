@@ -80,16 +80,29 @@ func (l LowStock) RestockQty() float64 {
 	return 0
 }
 
+// lowStockDeptKey is how a charged department is compared: trimmed and
+// case-insensitive, so "FLEET", "fleet " and "Fleet" are one department.
+func lowStockDeptKey(dept string) string { return strings.ToLower(strings.TrimSpace(dept)) }
+
 // lowStockRefPrefix is the origin_ref prefix of every restock requisition for
-// one SKU; the ref itself adds the month (lowstock:<sku>:<YYYY-MM>).
-func lowStockRefPrefix(sku string) string { return "lowstock:" + sku + ":" }
+// one SKU charged to one department; the ref itself adds the month
+// (lowstock:<sku>:<dept key>:<YYYY-MM>). The unique (origin_system,
+// origin_ref) index then allows at most one per SKU, department and month.
+func lowStockRefPrefix(sku, deptKey string) string { return "lowstock:" + sku + ":" + deptKey + ":" }
+
+// lowStockLegacyRefPrefix is the per-SKU prefix refs carried before restocks
+// were split by department (lowstock:<sku>:<YYYY-MM>). Such rows still count,
+// matched on their dept column, so the switch raises no duplicates.
+func lowStockLegacyRefPrefix(sku string) string { return "lowstock:" + sku + ":" }
 
 // RaiseLowStockRequisition turns a low-stock report into a "Pending Approval"
 // restock requisition charged to the item's using department (fallbackDept
-// when the warehouse names none). It raises nothing while an earlier restock
-// requisition for the same SKU is still open (draft, pending approval,
-// approved or ordered), so a job that runs every day asks once, not daily.
-// created is false when nothing was raised.
+// when the warehouse names none). Restocks are keyed on (SKU, charged
+// department): it raises nothing while an earlier restock requisition for the
+// same SKU and department is still open (draft, pending approval, approved or
+// ordered), so a job that runs every day asks once, not daily, and at most one
+// per SKU and department each month. Two departments short of the same SKU
+// each get their own. created is false when nothing was raised.
 func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, fallbackDept, eventID string, now time.Time) (row *models.Requisition, created bool, err error) {
 	if l.SKU == "" {
 		return nil, false, nil
@@ -98,25 +111,36 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 	if !(qty > 0) {
 		return nil, false, nil
 	}
-	prefix := lowStockRefPrefix(l.SKU)
-	var open bool
-	if err := p.pool.QueryRow(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM requisitions
-			WHERE origin_system = $1 AND left(origin_ref, length($2)) = $2
-			  AND lower(status) IN ('draft', 'pending approval', 'approved', 'ordered'))`,
-		OriginWarehouse, prefix,
-	).Scan(&open); err != nil {
-		return nil, false, err
-	}
-	if open {
-		return nil, false, nil
-	}
-
-	dept := l.Department
+	dept := strings.TrimSpace(l.Department)
 	if dept == "" {
 		dept = strings.TrimSpace(fallbackDept)
 	}
+	deptKey := lowStockDeptKey(dept)
+	prefix := lowStockRefPrefix(l.SKU, deptKey)
+	legacy := lowStockLegacyRefPrefix(l.SKU)
+	month := now.UTC().Format("2006-01")
+	var seen bool
+	if err := p.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM requisitions
+			WHERE origin_system = $1
+			  AND (
+			    (left(origin_ref, length($2)) = $2
+			      AND lower(status) IN ('draft', 'pending approval', 'approved', 'ordered'))
+			    OR (left(origin_ref, length($3)) = $3
+			      AND substr(origin_ref, length($3) + 1) ~ '^[0-9]{4}-[0-9]{2}$'
+			      AND lower(btrim(dept)) = $4
+			      AND (lower(status) IN ('draft', 'pending approval', 'approved', 'ordered')
+			           OR origin_ref = $3 || $5))
+			  ))`,
+		OriginWarehouse, prefix, legacy, deptKey, month,
+	).Scan(&seen); err != nil {
+		return nil, false, err
+	}
+	if seen {
+		return nil, false, nil
+	}
+
 	budgetID := ""
 	if dept != "" {
 		budgetID, err = p.ResolveBudgetForDept(ctx, dept)
@@ -155,7 +179,7 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 		why += " (bin " + l.BinCode + ")"
 	}
 	why += ". Raised automatically by the warehouse low-stock check."
-	if l.Department == "" && dept != "" {
+	if strings.TrimSpace(l.Department) == "" && dept != "" {
 		why += " The warehouse named no using department, so it is charged to " + dept + "."
 	}
 	priority := "Medium"
@@ -165,7 +189,7 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 
 	row, err = p.CreateInboundRequest(ctx, InboundRequest{
 		OriginSystem:  OriginWarehouse,
-		OriginRef:     prefix + now.UTC().Format("2006-01"),
+		OriginRef:     prefix + month,
 		Title:         "Restock " + label,
 		Dept:          dept,
 		Requester:     "Warehouse low-stock check",
@@ -179,7 +203,7 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 		}},
 	})
 	if errors.Is(err, ErrProcurementRequestExists) {
-		// This month's restock for the SKU was raised and has since closed.
+		// This month's restock for the SKU and department was raised and has since closed.
 		return nil, false, nil
 	}
 	if err != nil {
