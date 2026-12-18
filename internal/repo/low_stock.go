@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -37,15 +38,23 @@ type LowStock struct {
 	Name       string
 	UOM        string
 	BinCode    string
-	Department string
-	Qty        float64
-	MinQty     float64
-	MaxQty     float64
-	ReorderQty float64
+	Department string // the department charged (may be inferred by the warehouse)
+	// StockDepartment is the department whose stock pool is low; "" is the
+	// General pool. Only meaningful when HasStockDepartment is true: older
+	// warehouses do not send the field at all.
+	StockDepartment    string
+	HasStockDepartment bool
+	Qty                float64
+	MinQty             float64
+	MaxQty             float64 // 0 when the warehouse sends none (omitted or null)
+	ReorderQty         float64
 }
 
 // ParseLowStock reads a warehouse.stock.below_minimum payload. Numbers may come
-// as JSON numbers or as decimal strings.
+// as JSON numbers or as decimal strings; a missing or null number (the
+// warehouse omits max_qty when no maximum is set) reads as 0. stock_department
+// counts as present whenever the key is there, even "" or null (the General
+// pool).
 func ParseLowStock(data map[string]any) LowStock {
 	str := func(k string) string { s, _ := data[k].(string); return strings.TrimSpace(s) }
 	num := func(k string) float64 {
@@ -58,15 +67,18 @@ func ParseLowStock(data map[string]any) LowStock {
 		}
 		return 0
 	}
+	_, hasPool := data["stock_department"]
 	return LowStock{
 		SKU: str("sku"), Name: str("name"), UOM: str("uom"), BinCode: str("bin_code"),
-		Department: str("department"),
-		Qty:        num("qty"), MinQty: num("min_qty"), MaxQty: num("max_qty"), ReorderQty: num("reorder_qty"),
+		Department:      str("department"),
+		StockDepartment: str("stock_department"), HasStockDepartment: hasPool,
+		Qty: num("qty"), MinQty: num("min_qty"), MaxQty: num("max_qty"), ReorderQty: num("reorder_qty"),
 	}
 }
 
 // RestockQty is how much to ask for: the warehouse's reorder quantity, else up
 // to the maximum level, else back up to the minimum. Zero means nothing to buy.
+// A missing maximum (0) falls through to the minimum.
 func (l LowStock) RestockQty() float64 {
 	if l.ReorderQty > 0 {
 		return l.ReorderQty
@@ -80,6 +92,11 @@ func (l LowStock) RestockQty() float64 {
 	return 0
 }
 
+// lowStockMonth is the month a restock counts against, in the platform's
+// business timezone (Africa/Kampala), so the monthly limit turns over at
+// local midnight, not 03:00.
+func lowStockMonth(now time.Time) string { return now.In(BusinessLocation()).Format("2006-01") }
+
 // lowStockDeptKey is how a charged department is compared: trimmed and
 // case-insensitive, so "FLEET", "fleet " and "Fleet" are one department.
 func lowStockDeptKey(dept string) string { return strings.ToLower(strings.TrimSpace(dept)) }
@@ -88,6 +105,9 @@ func lowStockDeptKey(dept string) string { return strings.ToLower(strings.TrimSp
 // one SKU charged to one department; the ref itself adds the month
 // (lowstock:<sku>:<dept key>:<YYYY-MM>). The unique (origin_system,
 // origin_ref) index then allows at most one per SKU, department and month.
+// Used only when the warehouse does not name the stock pool (older
+// warehouses); the parts are not escaped, to keep matching the refs already
+// stored.
 func lowStockRefPrefix(sku, deptKey string) string { return "lowstock:" + sku + ":" + deptKey + ":" }
 
 // lowStockLegacyRefPrefix is the per-SKU prefix refs carried before restocks
@@ -95,14 +115,56 @@ func lowStockRefPrefix(sku, deptKey string) string { return "lowstock:" + sku + 
 // matched on their dept column, so the switch raises no duplicates.
 func lowStockLegacyRefPrefix(sku string) string { return "lowstock:" + sku + ":" }
 
+// lowStockPoolSKUPrefix is the origin_ref prefix of every restock keyed on the
+// stock pool for one SKU: lowstock-pool:<sku>:<pool>:<YYYY-MM>. The separate
+// "lowstock-pool:" prefix keeps these refs apart from the charged-department
+// refs above. Each part is query-escaped, so a ":" inside a SKU or department
+// code becomes %3A and cannot shift the parts.
+func lowStockPoolSKUPrefix(sku string) string { return "lowstock-pool:" + url.QueryEscape(sku) + ":" }
+
+// lowStockGeneralPool stands for the General pool (stock_department ""). It
+// holds a "*", which query-escaping never leaves in a department code, so no
+// department (not even one called "general") can share it.
+const lowStockGeneralPool = "*general"
+
+// lowStockPoolKey is how a stock pool is compared: trimmed, case-insensitive,
+// escaped; "" is the General pool.
+func lowStockPoolKey(pool string) string {
+	k := strings.ToLower(strings.TrimSpace(pool))
+	if k == "" {
+		return lowStockGeneralPool
+	}
+	return url.QueryEscape(k)
+}
+
+// lowStockPoolRefPrefix is the origin_ref prefix of the restocks of one SKU
+// from one stock pool; the ref adds the month.
+func lowStockPoolRefPrefix(sku, pool string) string {
+	return lowStockPoolSKUPrefix(sku) + lowStockPoolKey(pool) + ":"
+}
+
+// openReqStatus is the SQL test for a requisition still in flight.
+const openReqStatus = `lower(status) IN ('draft', 'pending approval', 'approved', 'ordered')`
+
 // RaiseLowStockRequisition turns a low-stock report into a "Pending Approval"
 // restock requisition charged to the item's using department (fallbackDept
-// when the warehouse names none). Restocks are keyed on (SKU, charged
-// department): it raises nothing while an earlier restock requisition for the
-// same SKU and department is still open (draft, pending approval, approved or
-// ordered), so a job that runs every day asks once, not daily, and at most one
-// per SKU and department each month. Two departments short of the same SKU
-// each get their own. created is false when nothing was raised.
+// when the warehouse names none). It raises nothing while an earlier restock
+// requisition for the same shortage is still open (draft, pending approval,
+// approved or ordered), so a job that runs every day asks once, not daily, and
+// at most one per shortage each month (months in Africa/Kampala time).
+// created is false when nothing was raised.
+//
+// What counts as "the same shortage" depends on the warehouse:
+//   - It names the stock pool (stock_department, "" = General): restocks are
+//     keyed on (SKU, stock pool). The charged department, which the warehouse
+//     may infer from recent issues and which can change mid-month, does not
+//     split them. Restocks keyed the older way (by charged department) for the
+//     same SKU still count while open or when raised this month, whatever
+//     department they were charged to, since their pool is unknown: the
+//     switch-over raises no duplicates, at worst it waits for those to close.
+//   - It does not (older warehouse): restocks are keyed on (SKU, charged
+//     department), as before. Open restocks keyed on the stock pool for the
+//     same SKU also count, so rolling the warehouse back raises no duplicates.
 func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, fallbackDept, eventID string, now time.Time) (row *models.Requisition, created bool, err error) {
 	if l.SKU == "" {
 		return nil, false, nil
@@ -115,26 +177,45 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 	if dept == "" {
 		dept = strings.TrimSpace(fallbackDept)
 	}
-	deptKey := lowStockDeptKey(dept)
-	prefix := lowStockRefPrefix(l.SKU, deptKey)
-	legacy := lowStockLegacyRefPrefix(l.SKU)
-	month := now.UTC().Format("2006-01")
+	month := lowStockMonth(now)
+	var prefix string
 	var seen bool
-	if err := p.pool.QueryRow(ctx, `
+	if l.HasStockDepartment {
+		prefix = lowStockPoolRefPrefix(l.SKU, l.StockDepartment)
+		err = p.pool.QueryRow(ctx, `
 		SELECT EXISTS(
 			SELECT 1 FROM requisitions
 			WHERE origin_system = $1
 			  AND (
 			    (left(origin_ref, length($2)) = $2
-			      AND lower(status) IN ('draft', 'pending approval', 'approved', 'ordered'))
+			      AND (`+openReqStatus+` OR origin_ref = $2 || $3::text))
+			    OR (substr(origin_ref, length(origin_ref) - 6) ~ '^[0-9]{4}-[0-9]{2}$'
+			      AND origin_ref IN (
+			        'lowstock:' || $4::text || ':' || substr(origin_ref, length(origin_ref) - 6),
+			        'lowstock:' || $4::text || ':' || lower(btrim(dept)) || ':' || substr(origin_ref, length(origin_ref) - 6))
+			      AND (`+openReqStatus+` OR substr(origin_ref, length(origin_ref) - 6) = $3))
+			  ))`,
+			OriginWarehouse, prefix, month, l.SKU,
+		).Scan(&seen)
+	} else {
+		deptKey := lowStockDeptKey(dept)
+		prefix = lowStockRefPrefix(l.SKU, deptKey)
+		err = p.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM requisitions
+			WHERE origin_system = $1
+			  AND (
+			    (left(origin_ref, length($2)) = $2 AND `+openReqStatus+`)
 			    OR (left(origin_ref, length($3)) = $3
 			      AND substr(origin_ref, length($3) + 1) ~ '^[0-9]{4}-[0-9]{2}$'
 			      AND lower(btrim(dept)) = $4
-			      AND (lower(status) IN ('draft', 'pending approval', 'approved', 'ordered')
-			           OR origin_ref = $3 || $5))
+			      AND (`+openReqStatus+` OR origin_ref = $3 || $5))
+			    OR (left(origin_ref, length($6)) = $6 AND `+openReqStatus+`)
 			  ))`,
-		OriginWarehouse, prefix, legacy, deptKey, month,
-	).Scan(&seen); err != nil {
+			OriginWarehouse, prefix, lowStockLegacyRefPrefix(l.SKU), deptKey, month, lowStockPoolSKUPrefix(l.SKU),
+		).Scan(&seen)
+	}
+	if err != nil {
 		return nil, false, err
 	}
 	if seen {
@@ -178,6 +259,13 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 	if l.BinCode != "" {
 		why += " (bin " + l.BinCode + ")"
 	}
+	if l.HasStockDepartment {
+		if pool := strings.TrimSpace(l.StockDepartment); pool != "" {
+			why += " in the " + pool + " stock"
+		} else {
+			why += " in General stock"
+		}
+	}
 	why += ". Raised automatically by the warehouse low-stock check."
 	if strings.TrimSpace(l.Department) == "" && dept != "" {
 		why += " The warehouse named no using department, so it is charged to " + dept + "."
@@ -203,7 +291,7 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 		}},
 	})
 	if errors.Is(err, ErrProcurementRequestExists) {
-		// This month's restock for the SKU and department was raised and has since closed.
+		// This month's restock for the same shortage was raised and has since closed.
 		return nil, false, nil
 	}
 	if err != nil {

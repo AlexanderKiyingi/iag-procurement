@@ -150,4 +150,50 @@ func TestInboundRequests(t *testing.T) {
 	if _, created, err := p.RaiseLowStockRequisition(ctx, LowStock{SKU: sku4, Qty: 1, MinQty: 5, Department: deptB}, "", "evt-16", now); err != nil || !created {
 		t.Fatalf("legacy restock, other dept: created=%v err=%v", created, err)
 	}
+
+	// The warehouse names the stock pool: restocks are keyed on (SKU, pool),
+	// and a change in the charged department raises no second one.
+	sku5 := "LS:" + strings.ToUpper(uuid.NewString()[:6]) // ":" in a SKU is escaped
+	deptC := "PRD" + strings.ToUpper(uuid.NewString()[:6])
+	pooled := func(pool, charged string) LowStock {
+		return LowStock{SKU: sku5, Qty: 2, MinQty: 10, Department: charged, StockDepartment: pool, HasStockDepartment: true}
+	}
+	rp, created, err := p.RaiseLowStockRequisition(ctx, pooled("Fleet", deptA), "", "evt-17", now)
+	if err != nil || !created || rp.Dept != deptA || rp.OriginRef != lowStockPoolRefPrefix(sku5, "Fleet")+"2026-12" {
+		t.Fatalf("pool raise: %+v %v %v", rp, created, err)
+	}
+	if _, created, err := p.RaiseLowStockRequisition(ctx, pooled(" fleet ", deptB), "", "evt-18", now); err != nil || created {
+		t.Fatalf("same pool, charged dept drifted: created=%v err=%v", created, err)
+	}
+	rg, created, err := p.RaiseLowStockRequisition(ctx, pooled("", deptA), "", "evt-19", now)
+	if err != nil || !created || rg.OriginRef != lowStockPoolRefPrefix(sku5, "")+"2026-12" {
+		t.Fatalf("General pool: %+v %v %v", rg, created, err)
+	}
+	if _, created, err := p.RaiseLowStockRequisition(ctx, pooled("", deptC), "", "evt-20", now); err != nil || created {
+		t.Fatalf("General pool again: created=%v err=%v", created, err)
+	}
+	// An older warehouse (no pool) waits for the open pool-keyed restocks.
+	if _, created, err := p.RaiseLowStockRequisition(ctx, LowStock{SKU: sku5, Qty: 2, MinQty: 10, Department: deptC}, "", "evt-21", now); err != nil || created {
+		t.Fatalf("no pool while pool restocks open: created=%v err=%v", created, err)
+	}
+
+	// Switch-over: an open restock keyed by charged department counts for the
+	// SKU whatever pool the warehouse now names, and its month still holds once closed.
+	sku6 := "LS-" + strings.ToUpper(uuid.NewString()[:6])
+	ro, created, err := p.RaiseLowStockRequisition(ctx, LowStock{SKU: sku6, Qty: 2, MinQty: 10, Department: deptA}, "", "evt-22", now)
+	if err != nil || !created {
+		t.Fatalf("old-style raise: %+v %v %v", ro, created, err)
+	}
+	if _, created, err := p.RaiseLowStockRequisition(ctx, LowStock{SKU: sku6, Qty: 2, MinQty: 10, Department: deptB, StockDepartment: "Fleet", HasStockDepartment: true}, "", "evt-23", now); err != nil || created {
+		t.Fatalf("pool event while old-style open: created=%v err=%v", created, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE requisitions SET status = 'Closed' WHERE id = $1::uuid`, ro.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, created, err := p.RaiseLowStockRequisition(ctx, LowStock{SKU: sku6, Qty: 2, MinQty: 10, Department: deptB, StockDepartment: "Fleet", HasStockDepartment: true}, "", "evt-24", now); err != nil || created {
+		t.Fatalf("pool event, old-style closed this month: created=%v err=%v", created, err)
+	}
+	if _, created, err := p.RaiseLowStockRequisition(ctx, LowStock{SKU: sku6, Qty: 2, MinQty: 10, Department: deptB, StockDepartment: "Fleet", HasStockDepartment: true}, "", "evt-25", now.AddDate(0, 1, 0)); err != nil || !created {
+		t.Fatalf("pool event next month: created=%v err=%v", created, err)
+	}
 }
