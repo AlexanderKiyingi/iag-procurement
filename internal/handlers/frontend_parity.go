@@ -45,11 +45,5 @@ func (f poPaymentTermsFields) toRepo() repo.POPaymentTerms {
 	return repo.POPaymentTerms{Terms: f.PaymentTerms, Method: f.PaymentMethod}
 }
 
-// kampala is the platform's business timezone (EAT, UTC+3, no DST). The fixed
-// zone is the fallback for images built without zoneinfo.
-func kampala() *time.Location {
-	if loc, err := time.LoadLocation("Africa/Kampala"); err == nil {
-		return loc
-	}
-	return time.FixedZone("EAT", 3*60*60)
-}
+// kampala is the platform's business timezone (EAT, UTC+3, no DST).
+func kampala() *time.Location { return repo.BusinessLocation() }
