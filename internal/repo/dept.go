@@ -11,9 +11,9 @@ var deptAliases = map[string]string{
 	"production":        "PROD",
 	"maint":             "MAINT",
 	"maintenance":       "MAINT",
-	"fleet":             "MAINT",
-	"fleet-maintenance": "MAINT",
-	"fleet_maintenance": "MAINT",
+	"fleet":             "FLEET",
+	"fleet-maintenance": "FLEET",
+	"fleet_maintenance": "FLEET",
 	"engineering":       "MAINT",
 	"qc":                "QC",
 	"quality":           "QC",
@@ -37,7 +37,7 @@ func CanonicalDeptCode(raw string) string {
 	}
 	upper := strings.ToUpper(s)
 	switch upper {
-	case "HR", "PROD", "MAINT", "QC", "LOG", "MKT":
+	case "HR", "PROD", "MAINT", "FLEET", "QC", "LOG", "MKT":
 		return upper
 	}
 	return s
@@ -78,6 +78,8 @@ func deptMatchCandidates(raw string) []string {
 		add("Human Resources")
 	case "MKT":
 		add("Marketing")
+	case "FLEET":
+		add("Fleet")
 	}
 	return out
 }
