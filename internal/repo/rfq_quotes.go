@@ -487,11 +487,13 @@ func (p *Procurement) saveQuote(ctx context.Context, tx pgx.Tx, st rfqState, quo
 	}
 
 	if quoteID == "" {
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO rfq_quotes (rfq_id, vendor_id, amount, currency, notes, created_at, created_by, doc_no, submitted_by, submitted_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$6) RETURNING id::text`,
-			st.id, strings.TrimSpace(in.VendorID), amount, currency, strings.TrimSpace(in.Notes), now, actor, newDocNo("QT"), submittedBy,
-		).Scan(&quoteID); err != nil {
+		if _, err := insertWithPlainDocNo(ctx, tx, "QT", rfqQuotesDocNoKey, func(q pgx.Tx, docNo string) error {
+			return q.QueryRow(ctx, `
+				INSERT INTO rfq_quotes (rfq_id, vendor_id, amount, currency, notes, created_at, created_by, doc_no, submitted_by, submitted_at)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$6) RETURNING id::text`,
+				st.id, strings.TrimSpace(in.VendorID), amount, currency, strings.TrimSpace(in.Notes), now, actor, docNo, submittedBy,
+			).Scan(&quoteID)
+		}); err != nil {
 			return "", 0, err
 		}
 	} else {

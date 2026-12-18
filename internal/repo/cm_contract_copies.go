@@ -114,14 +114,16 @@ func (p *Procurement) UpsertCMContractCopy(ctx context.Context, in CMContractCop
 			id, vendor, title, start, end, in.Value, currency, strings.TrimSpace(in.Status),
 			strings.TrimSpace(in.Number), strings.TrimSpace(in.Contractor), strings.TrimSpace(in.PartyID), updatedAt)
 	} else {
-		err = tx.QueryRow(ctx, `
-			INSERT INTO contracts (doc_no, vendor_id, title, start_date, end_date, value, currency, status,
-				committed_volume, notes, source, cm_contract_id, cm_contract_number, cm_contractor, cm_party_id, cm_updated_at)
-			VALUES ($1, NULLIF($2::text, '')::uuid, $3, $4, $5, $6, $7, $8, 0, '', $9, $10, $11, $12, $13, $14)
-			RETURNING id::text`,
-			newDocNo("CNT"), vendor, title, start, end, in.Value, currency, strings.TrimSpace(in.Status),
-			SourceContractManagement, cmID, strings.TrimSpace(in.Number), strings.TrimSpace(in.Contractor),
-			strings.TrimSpace(in.PartyID), updatedAt).Scan(&id)
+		_, err = insertWithPlainDocNo(ctx, tx, "CNT", contractsDocNoKey, func(q pgx.Tx, docNo string) error {
+			return q.QueryRow(ctx, `
+				INSERT INTO contracts (doc_no, vendor_id, title, start_date, end_date, value, currency, status,
+					committed_volume, notes, source, cm_contract_id, cm_contract_number, cm_contractor, cm_party_id, cm_updated_at)
+				VALUES ($1, NULLIF($2::text, '')::uuid, $3, $4, $5, $6, $7, $8, 0, '', $9, $10, $11, $12, $13, $14)
+				RETURNING id::text`,
+				docNo, vendor, title, start, end, in.Value, currency, strings.TrimSpace(in.Status),
+				SourceContractManagement, cmID, strings.TrimSpace(in.Number), strings.TrimSpace(in.Contractor),
+				strings.TrimSpace(in.PartyID), updatedAt).Scan(&id)
+		})
 	}
 	if err != nil {
 		return "", false, err

@@ -13,6 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"iag-procurement/backend/internal/models"
 )
 
 func TestNewDocNoForUsesKampalaYear(t *testing.T) {
@@ -193,5 +195,130 @@ func TestInsertWithDocNoRetriesOnCollision(t *testing.T) {
 	})
 	if err == nil || !isUniqueViolationOn(err, requisitionsDocNoKey) {
 		t.Fatalf("persistent collision: err=%v, want a wrapped unique violation", err)
+	}
+}
+
+// forcePlainDocNos makes the next plain numbers minted for prefix come from
+// seq (the last one repeating); other prefixes mint as usual.
+func forcePlainDocNos(t *testing.T, prefix string, seq ...string) *int {
+	t.Helper()
+	prev := plainDocNo
+	calls := 0
+	plainDocNo = func(p string) string {
+		if p != prefix {
+			return prev(p)
+		}
+		calls++
+		if calls <= len(seq) {
+			return seq[calls-1]
+		}
+		return seq[len(seq)-1]
+	}
+	t.Cleanup(func() { plainDocNo = prev })
+	return &calls
+}
+
+// An RFQ or GRN whose first number is already taken gets a fresh one, and the
+// rest of the create (lines, audit, commit) goes through.
+func TestPlainDocNumbersRetryOnCollision(t *testing.T) {
+	pool, p := budgetControlPool(t)
+	ctx := context.Background()
+
+	// RFQ: take a number with one RFQ, then force the next to reuse it.
+	f := tenderSetup(t, p, ctx, 1)
+	actor := "buyer-" + uuid.NewString()
+	newRfq := func() (*models.Rfq, error) {
+		return p.CreateRfq(ctx, RfqInput{Title: "Clash " + uuid.NewString(), RequisitionID: f.reqID,
+			Invited: f.vendors, Lines: []RfqLineInput{{ItemID: f.items[0], Qty: 1}}}, actor)
+	}
+	takenRfq := "RFQ-" + uuid.NewString()[:8]
+	calls := forcePlainDocNos(t, "RFQ", takenRfq, "RFQ-"+uuid.NewString()[:8])
+	first, err := newRfq()
+	if err != nil || first.DocNo != takenRfq {
+		t.Fatalf("seed rfq: docNo=%v err=%v", first, err)
+	}
+	*calls = 0
+	rfq, err := newRfq()
+	if err != nil {
+		t.Fatalf("rfq after a clash: %v", err)
+	}
+	if *calls != 2 || rfq.DocNo == takenRfq || !strings.HasPrefix(rfq.DocNo, "RFQ-") || len(rfq.Lines) != 1 {
+		t.Fatalf("rfq: mints=%d docNo=%q lines=%d, want a second number and the line saved", *calls, rfq.DocNo, len(rfq.Lines))
+	}
+
+	// GRN: same, through a real PO.
+	vendorID, itemID, _, poID := receivingFixture(t, p, ctx, 100)
+	takenGrn := "GRN-" + uuid.NewString()[:8]
+	if _, err := pool.Exec(ctx, `INSERT INTO grns (doc_no, vendor_id, received_date, received_by, status) VALUES ($1,$2,CURRENT_DATE,'t','Draft')`,
+		takenGrn, vendorID); err != nil {
+		t.Fatalf("seed grn: %v", err)
+	}
+	calls = forcePlainDocNos(t, "GRN", takenGrn, "GRN-"+uuid.NewString()[:8])
+	g, err := p.CreateGrn(ctx, vendorID, &poID, "receiver", "Draft", nil,
+		[]models.GrnLine{{ItemID: itemID, Qty: 0.5, UnitPrice: 100}}, false, "", "Main", "", "tester")
+	if err != nil {
+		t.Fatalf("grn after a clash: %v", err)
+	}
+	if *calls != 2 || g.DocNo == takenGrn || !strings.HasPrefix(g.DocNo, "GRN-") {
+		t.Fatalf("grn: mints=%d docNo=%q, want a second number", *calls, g.DocNo)
+	}
+	var lines int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM grn_lines WHERE grn_id::text = $1`, g.ID).Scan(&lines); err != nil || lines != 1 {
+		t.Fatalf("grn lines after retry: n=%d err=%v", lines, err)
+	}
+
+	// A number that clashes on every attempt gives up with an error and
+	// leaves nothing behind.
+	calls = forcePlainDocNos(t, "GRN", takenGrn)
+	var before int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM grns WHERE vendor_id::text = $1`, vendorID).Scan(&before)
+	_, err = p.CreateGrn(ctx, vendorID, &poID, "receiver", "Draft", nil,
+		[]models.GrnLine{{ItemID: itemID, Qty: 0.1, UnitPrice: 100}}, false, "", "Main", "", "tester")
+	if err == nil || !isUniqueViolationOn(err, grnsDocNoKey) || *calls != docNoAttempts {
+		t.Fatalf("persistent grn clash: err=%v mints=%d, want a wrapped unique violation after %d", err, *calls, docNoAttempts)
+	}
+	var after int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM grns WHERE vendor_id::text = $1`, vendorID).Scan(&after)
+	if after != before {
+		t.Fatalf("grns for vendor went %d -> %d after a failed create", before, after)
+	}
+	calls = forcePlainDocNos(t, "RFQ", takenRfq)
+	if _, err := newRfq(); err == nil || !isUniqueViolationOn(err, rfqsDocNoKey) || *calls != docNoAttempts {
+		t.Fatalf("persistent rfq clash: err=%v mints=%d", err, *calls)
+	}
+}
+
+// Only the doc-number index is retried: a clash on another unique index
+// (here the one-copy-per-CM-contract key) comes back untouched, first time.
+func TestPlainDocNoDoesNotRetryOtherUniqueIndexes(t *testing.T) {
+	pool, _ := budgetControlPool(t)
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	cmID := uuid.NewString()
+	ins := func(q pgx.Tx, docNo string) error {
+		_, err := q.Exec(ctx, `INSERT INTO contracts (doc_no, title, value, currency, status, committed_volume, notes, source, cm_contract_id)
+			VALUES ($1,'CM copy',0,'UGX','Active',0,'',$2,$3)`, docNo, SourceContractManagement, cmID)
+		return err
+	}
+	if _, err := insertWithPlainDocNo(ctx, tx, "CNT", contractsDocNoKey, ins); err != nil {
+		t.Fatalf("first copy: %v", err)
+	}
+	attempts := 0
+	_, err = insertWithPlainDocNo(ctx, tx, "CNT", contractsDocNoKey, func(q pgx.Tx, docNo string) error {
+		attempts++
+		return ins(q, docNo)
+	})
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" || pgErr.ConstraintName == contractsDocNoKey || attempts != 1 {
+		t.Fatalf("other-index clash: err=%v attempts=%d, want it returned after one attempt", err, attempts)
+	}
+	// The transaction is still usable.
+	var n int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM contracts WHERE cm_contract_id = $1`, cmID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("after other-index clash: n=%d err=%v", n, err)
 	}
 }

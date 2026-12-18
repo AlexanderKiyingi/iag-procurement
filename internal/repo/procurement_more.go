@@ -246,7 +246,6 @@ func (p *Procurement) CreateRfq(ctx context.Context, in RfqInput, auditUser stri
 		sealed = *in.Sealed
 	}
 	reqID := strings.TrimSpace(in.RequisitionID)
-	docNo := newDocNo("RFQ")
 	now := time.Now().UTC()
 	createdDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 
@@ -263,11 +262,13 @@ func (p *Procurement) CreateRfq(ctx context.Context, in RfqInput, auditUser stri
 		return nil, err
 	}
 	var id string
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO rfqs (doc_no, title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, requisition_id, sealed)
-		VALUES ($1,$2,'Open',$3,$4,NULL,COALESCE($5::uuid[], '{}'::uuid[]),$6::uuid,$7) RETURNING id::text`,
-		docNo, title, in.DueDate, createdDay, invited, reqID, sealed,
-	).Scan(&id); err != nil {
+	if _, err := insertWithPlainDocNo(ctx, tx, "RFQ", rfqsDocNoKey, func(q pgx.Tx, docNo string) error {
+		return q.QueryRow(ctx, `
+			INSERT INTO rfqs (doc_no, title, status, due_date, created_at, winner_vendor_id, invited_vendor_ids, requisition_id, sealed)
+			VALUES ($1,$2,'Open',$3,$4,NULL,COALESCE($5::uuid[], '{}'::uuid[]),$6::uuid,$7) RETURNING id::text`,
+			docNo, title, in.DueDate, createdDay, invited, reqID, sealed,
+		).Scan(&id)
+	}); err != nil {
 		return nil, err
 	}
 	if err := replaceRfqLines(ctx, tx, id, in.Lines, reqID); err != nil {
@@ -324,7 +325,6 @@ func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *stri
 		d := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 		rd = &d
 	}
-	docNo := newDocNo("GRN")
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -346,11 +346,14 @@ func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *stri
 	}
 
 	var id string
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO grns (doc_no, po_id, vendor_id, received_date, received_by, status, quality_critical, qc_status, warehouse, notes)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-		docNo, poID, vendorID, rd, receivedBy, status, qualityCritical, qcStatus, warehouse, notes,
-	).Scan(&id); err != nil {
+	docNo, err := insertWithPlainDocNo(ctx, tx, "GRN", grnsDocNoKey, func(q pgx.Tx, docNo string) error {
+		return q.QueryRow(ctx, `
+			INSERT INTO grns (doc_no, po_id, vendor_id, received_date, received_by, status, quality_critical, qc_status, warehouse, notes)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+			docNo, poID, vendorID, rd, receivedBy, status, qualityCritical, qcStatus, warehouse, notes,
+		).Scan(&id)
+	})
+	if err != nil {
 		return nil, err
 	}
 	for _, ln := range lines {
@@ -660,8 +663,6 @@ func (p *Procurement) CreateContract(ctx context.Context, vendorID, title string
 	if status == "" {
 		status = "Draft"
 	}
-	docNo := newDocNo("CNT")
-
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -669,11 +670,14 @@ func (p *Procurement) CreateContract(ctx context.Context, vendorID, title string
 	defer tx.Rollback(ctx)
 
 	var id string
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO contracts (doc_no, vendor_id, title, start_date, end_date, value, currency, status, committed_volume, notes)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-		docNo, vendorID, title, startDate, endDate, value, currency, status, committedVolume, notes,
-	).Scan(&id); err != nil {
+	docNo, err := insertWithPlainDocNo(ctx, tx, "CNT", contractsDocNoKey, func(q pgx.Tx, docNo string) error {
+		return q.QueryRow(ctx, `
+			INSERT INTO contracts (doc_no, vendor_id, title, start_date, end_date, value, currency, status, committed_volume, notes)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+			docNo, vendorID, title, startDate, endDate, value, currency, status, committedVolume, notes,
+		).Scan(&id)
+	})
+	if err != nil {
 		return nil, err
 	}
 	if auditUser == "" {

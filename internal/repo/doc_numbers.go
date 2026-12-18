@@ -16,10 +16,16 @@ const (
 	docKindPurchaseOrder = "PO"
 )
 
-// Unique indexes on doc_no (migration 031).
+// Unique indexes on generated document numbers. doc_no columns come from
+// migration 031 (rfq_quotes: 038); payments.reference from 019.
 const (
 	requisitionsDocNoKey   = "requisitions_doc_no_key"
 	purchaseOrdersDocNoKey = "purchase_orders_doc_no_key"
+	rfqsDocNoKey           = "rfqs_doc_no_key"
+	grnsDocNoKey           = "grns_doc_no_key"
+	contractsDocNoKey      = "contracts_doc_no_key"
+	rfqQuotesDocNoKey      = "rfq_quotes_doc_no_key"
+	paymentsReferenceKey   = "idx_payments_reference"
 )
 
 // docNoAttempts bounds how many fresh numbers insertWithDocNo tries before
@@ -51,15 +57,32 @@ func newDocNoFor(kind string, at time.Time) string {
 	return newDocNo(fmt.Sprintf("%s-%04d", kind, at.In(businessLocation).Year()))
 }
 
-// insertWithDocNo mints a number for kind dated at and runs insert with it
-// inside a savepoint. If the number collides with an existing row's (a unique
+// insertWithDocNo mints a year-stamped number for kind dated at and runs
+// insert with it; see insertWithFreshNo.
+func insertWithDocNo(ctx context.Context, tx pgx.Tx, kind string, at time.Time, uniqueIndex string, insert func(q pgx.Tx, docNo string) error) (string, error) {
+	return insertWithFreshNo(ctx, tx, kind, func() string { return newDocNoFor(kind, at) }, uniqueIndex, insert)
+}
+
+// insertWithPlainDocNo is insertWithDocNo for the numbers that carry no year
+// (RFQ-, GRN-, CNT-, QT-, PMT-xxxxxxxx).
+func insertWithPlainDocNo(ctx context.Context, tx pgx.Tx, prefix, uniqueIndex string, insert func(q pgx.Tx, docNo string) error) (string, error) {
+	return insertWithFreshNo(ctx, tx, prefix, func() string { return plainDocNo(prefix) }, uniqueIndex, insert)
+}
+
+// plainDocNo mints the numbers insertWithPlainDocNo tries. A var so tests can
+// force a collision through the real create paths.
+var plainDocNo = newDocNo
+
+// insertWithFreshNo mints a number with mint and runs insert with it inside a
+// savepoint. If the number collides with an existing row's (a unique
 // violation on uniqueIndex) the savepoint is rolled back and a fresh number is
 // tried, so the caller's transaction survives. Any other error, including a
-// unique violation on a different index, is returned as is.
-func insertWithDocNo(ctx context.Context, tx pgx.Tx, kind string, at time.Time, uniqueIndex string, insert func(q pgx.Tx, docNo string) error) (string, error) {
+// unique violation on a different index, is returned as is. label names the
+// document in the give-up error.
+func insertWithFreshNo(ctx context.Context, tx pgx.Tx, label string, mint func() string, uniqueIndex string, insert func(q pgx.Tx, docNo string) error) (string, error) {
 	var lastErr error
 	for attempt := 0; attempt < docNoAttempts; attempt++ {
-		docNo := newDocNoFor(kind, at)
+		docNo := mint()
 		sp, err := tx.Begin(ctx)
 		if err != nil {
 			return "", err
@@ -77,7 +100,7 @@ func insertWithDocNo(ctx context.Context, tx pgx.Tx, kind string, at time.Time, 
 		}
 		return docNo, nil
 	}
-	return "", fmt.Errorf("could not mint a unique %s number after %d attempts: %w", kind, docNoAttempts, lastErr)
+	return "", fmt.Errorf("could not mint a unique %s number after %d attempts: %w", label, docNoAttempts, lastErr)
 }
 
 // isUniqueViolationOn reports whether err is a unique violation (23505) on the

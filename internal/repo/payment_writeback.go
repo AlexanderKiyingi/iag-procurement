@@ -6,6 +6,8 @@ import (
 	"log"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // VendorPayment is one settlement finance executed (finance.payment.made).
@@ -125,21 +127,31 @@ func (p *Procurement) RecordVendorPayment(ctx context.Context, in VendorPayment)
 
 	// payments.reference is the human-facing key and carries the finance
 	// payment ref; the row key is the column's own gen_random_uuid().
+	const insertPayment = `
+		INSERT INTO payments (invoice_id, vendor_id, amount, currency, pay_date, method, reference, status, initiated_by)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,'Cleared','finance')`
 	paymentRef := strings.TrimSpace(in.PaymentRef)
 	if paymentRef == "" {
-		paymentRef = newDocNo("PMT")
-	}
-	tag, err := tx.Exec(ctx, `
-		INSERT INTO payments (invoice_id, vendor_id, amount, currency, pay_date, method, reference, status, initiated_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,'Cleared','finance')
+		// A generated reference that clashes is a coincidence, not a replay:
+		// mint another rather than let ON CONFLICT drop the payment.
+		paymentRef, err = insertWithPlainDocNo(ctx, tx, "PMT", paymentsReferenceKey, func(q pgx.Tx, ref string) error {
+			_, err := q.Exec(ctx, insertPayment, inv.id, inv.vendorID, amount, currency, payDate, method, ref)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	} else {
+		tag, err := tx.Exec(ctx, insertPayment+`
 		ON CONFLICT (reference) WHERE reference <> '' DO NOTHING`,
-		inv.id, inv.vendorID, amount, currency, payDate, method, paymentRef,
-	)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return nil // already recorded this payment ref
+			inv.id, inv.vendorID, amount, currency, payDate, method, paymentRef,
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil // already recorded this payment ref
+		}
 	}
 	// The procurement status does not gate the writeback: finance has already
 	// paid. A payment against an invoice procurement never approved is
