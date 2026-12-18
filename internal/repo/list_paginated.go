@@ -84,7 +84,8 @@ func (p *Procurement) ListItems(ctx context.Context, limit, offset int, q string
 	}
 	rows, err := p.pool.Query(ctx, `
 		SELECT id, sku, name, category, uom, stock, reorder, last_price, currency,
-		       COALESCE(preferred_vendor_id::text, ''), attrs
+		       COALESCE(preferred_vendor_id::text, ''), attrs,
+		       COALESCE(warehouse_item_id::text, ''), warehouse_status
 		FROM items `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
 		return nil, err
@@ -94,7 +95,8 @@ func (p *Procurement) ListItems(ctx context.Context, limit, offset int, q string
 	for rows.Next() {
 		var it models.Item
 		if err := rows.Scan(&it.ID, &it.SKU, &it.Name, &it.Category, &it.UOM, &it.Stock, &it.Reorder,
-			&it.LastPrice, &it.Currency, &it.PreferredVendor, &it.Attrs); err != nil {
+			&it.LastPrice, &it.Currency, &it.PreferredVendor, &it.Attrs,
+			&it.WarehouseItemID, &it.WarehouseStatus); err != nil {
 			return nil, err
 		}
 		out = append(out, it)
