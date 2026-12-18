@@ -8,6 +8,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/segmentio/kafka-go"
 
@@ -26,6 +27,9 @@ const (
 	fuelRequestApproved  = "fleet.fuel.request_approved"
 	fuelRequestCancelled = "fleet.fuel.request_cancelled"
 	fuelRecorded         = "fleet.fuel.recorded"
+	// fuelRequestSnapshot is one past fuel request in its final state, sent
+	// when fleet's history is republished (POST /admin/fuel-requests/republish).
+	fuelRequestSnapshot = "fleet.fuel.request_snapshot"
 )
 
 // fleetFuelDefaultDept is where a fuel request with no requesting department is
@@ -37,6 +41,13 @@ type FleetConfig struct {
 	Brokers []string
 	GroupID string
 	Topic   string
+	// Since, when set, skips the live fuel events (approved, cancelled,
+	// recorded) that happened before it (PROCUREMENT_FLEET_FUEL_SINCE). A new
+	// consumer group starts at the oldest retained message, so without it the
+	// first switch-on replays old requests as if they were new and charges
+	// them to this month. History arrives as snapshots instead, which are
+	// never skipped.
+	Since time.Time
 }
 
 type Fleet struct {
@@ -85,7 +96,21 @@ type fleetEnvelope struct {
 	Type   string          `json:"type"`
 	ID     string          `json:"id"`
 	Source string          `json:"source"`
+	Time   string          `json:"time"`
 	Data   json.RawMessage `json:"data"`
+}
+
+// before reports whether the event happened before Since. An event with no
+// readable time is never skipped.
+func (c *Fleet) before(env fleetEnvelope) bool {
+	if c.cfg.Since.IsZero() {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(env.Time))
+	if err != nil {
+		return false
+	}
+	return t.Before(c.cfg.Since)
 }
 
 // fuelRequestApprovedData mirrors the enriched payload fleet publishes when a
@@ -111,6 +136,14 @@ func (c *Fleet) handle(ctx context.Context, raw []byte) error {
 		return err
 	}
 	switch env.Type {
+	case fuelRequestApproved, fuelRequestCancelled, fuelRecorded:
+		if c.before(env) {
+			return nil // history: comes in as a snapshot
+		}
+	}
+	switch env.Type {
+	case fuelRequestSnapshot:
+		return c.handleFuelRequestSnapshot(ctx, env.Data)
 	case fuelRequestApproved:
 		return c.handleFuelRequestApproved(ctx, env.ID, env.Data)
 	case fuelRequestCancelled:
@@ -255,6 +288,80 @@ func (c *Fleet) handleFuelRecorded(ctx context.Context, raw json.RawMessage) err
 	}
 	if done {
 		log.Printf("procurement: settled requisition for fleet fuel request %s (%s)", ref, d.DocumentRef)
+	}
+	return nil
+}
+
+// fuelRequestSnapshotData mirrors fleet's handlers/fuel_request_history.go.
+type fuelRequestSnapshotData struct {
+	RequestID  string `json:"requestId"`
+	RequestNo  string `json:"requestNo"`
+	Status     string `json:"status"`
+	VehicleID  string `json:"vehicleId"`
+	Requester  string `json:"requester"`
+	Dept       string `json:"dept"`
+	Station    string `json:"station"`
+	Purpose    string `json:"purpose"`
+	Litres     string `json:"litres"`
+	EstTotal   string `json:"estTotal"`
+	Currency   string `json:"currency"`
+	RaisedAt   string `json:"raisedAt"`
+	ApprovedAt string `json:"approvedAt"`
+	ApprovedBy string `json:"approvedBy"`
+	Fill       *struct {
+		RecordID    string `json:"recordId"`
+		FillNo      string `json:"fillNo"`
+		DocumentRef string `json:"documentRef"`
+		Date        string `json:"date"`
+		Total       string `json:"total"`
+		Litres      string `json:"litres"`
+	} `json:"fill"`
+}
+
+func parseNum(s string) float64 {
+	v, _ := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	return v
+}
+
+func parseTime(s string) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, strings.TrimSpace(s))
+	return t
+}
+
+// handleFuelRequestSnapshot back-fills one past fuel request (see
+// repo.BackfillFleetFuelRequest). A snapshot with no requestId is dropped.
+func (c *Fleet) handleFuelRequestSnapshot(ctx context.Context, raw json.RawMessage) error {
+	var d fuelRequestSnapshotData
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return err
+	}
+	if strings.TrimSpace(d.RequestID) == "" {
+		log.Printf("procurement fleet: dropping fuel.request_snapshot with no requestId")
+		return nil
+	}
+	s := repo.FleetFuelSnapshot{
+		RequestID: d.RequestID, RequestNo: d.RequestNo, Status: d.Status,
+		Dept: d.Dept, Requester: d.Requester, VehicleID: d.VehicleID,
+		Station: d.Station, Purpose: d.Purpose, ApprovedBy: d.ApprovedBy,
+		Currency: d.Currency, Litres: parseNum(d.Litres), EstTotal: parseNum(d.EstTotal),
+		RaisedAt: parseTime(d.RaisedAt), ApprovedAt: parseTime(d.ApprovedAt),
+	}
+	if d.Fill != nil {
+		s.Fill = &repo.FleetFuelSnapshotFill{
+			RecordID: d.Fill.RecordID, FillNo: d.Fill.FillNo, DocumentRef: d.Fill.DocumentRef,
+			Date: parseTime(d.Fill.Date), Total: parseNum(d.Fill.Total), Litres: parseNum(d.Fill.Litres),
+		}
+	}
+	res, err := c.repo.BackfillFleetFuelRequest(ctx, s)
+	if errors.Is(err, repo.ErrInvalidArgument) {
+		log.Printf("procurement fleet: snapshot %s refused: %v", d.RequestID, err)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if res.Outcome != repo.BackfillUnchanged || res.Note != "" {
+		log.Printf("procurement: fleet fuel history %s -> %s %s %s", d.RequestID, res.Outcome, res.Status, res.Note)
 	}
 	return nil
 }

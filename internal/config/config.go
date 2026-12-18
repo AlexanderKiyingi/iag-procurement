@@ -78,6 +78,11 @@ type Config struct {
 	// Default false keeps the consumer off until the bridge is rolled out. Set
 	// via PROCUREMENT_FLEET_FUEL_BRIDGE_ENABLED.
 	FleetFuelBridgeEnabled bool
+	// FleetFuelSince skips live fleet fuel events older than it
+	// (PROCUREMENT_FLEET_FUEL_SINCE, RFC 3339 or YYYY-MM-DD in UTC). Set it to
+	// the moment the bridge is switched on: older requests arrive as history
+	// snapshots, dated and budgeted in their own month. Zero = no cut-off.
+	FleetFuelSince time.Time
 
 	// AuthMode is "jwt" (platform Bearer+aud, production default) or "legacy"
 	// (local DB-backed users + HS256, kept for the standalone procurement app
@@ -234,6 +239,11 @@ func Load() (*Config, error) {
 	if c.DatabaseURL == "" {
 		return nil, fmt.Errorf("DATABASE_URL is required")
 	}
+	since, err := parseSince(os.Getenv("PROCUREMENT_FLEET_FUEL_SINCE"))
+	if err != nil {
+		return nil, err
+	}
+	c.FleetFuelSince = since
 	if c.AuthTokenURL == "" {
 		c.AuthTokenURL = strings.TrimRight(c.JWTIssuer, "/") + "/oauth/token"
 	}
@@ -320,4 +330,20 @@ func parseBrokers(raw string) []string {
 		}
 	}
 	return out
+}
+
+// parseSince reads PROCUREMENT_FLEET_FUEL_SINCE. A value that does not parse
+// is an error rather than "no cut-off", which would replay all of history.
+func parseSince(raw string) (time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, nil
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.UTC(), nil
+	}
+	if t, err := time.Parse("2006-01-02", raw); err == nil {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("PROCUREMENT_FLEET_FUEL_SINCE=%q: use RFC 3339 (2026-12-20T09:00:00Z) or YYYY-MM-DD", raw)
 }
