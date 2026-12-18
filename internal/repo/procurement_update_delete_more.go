@@ -100,9 +100,11 @@ func (p *Procurement) UpdateItem(
 	var out models.Item
 	var prefOut *string
 	if err := tx.QueryRow(ctx, `
-		SELECT id, sku, name, category, uom, stock, reorder, last_price, currency, preferred_vendor_id, attrs
+		SELECT id, sku, name, category, uom, stock, reorder, last_price, currency, preferred_vendor_id, attrs,
+		       COALESCE(finance_item_id::text, ''), finance_status
 		FROM items WHERE id = $1`, id,
-	).Scan(&out.ID, &out.SKU, &out.Name, &out.Category, &out.UOM, &out.Stock, &out.Reorder, &out.LastPrice, &out.Currency, &prefOut, &out.Attrs); err != nil {
+	).Scan(&out.ID, &out.SKU, &out.Name, &out.Category, &out.UOM, &out.Stock, &out.Reorder, &out.LastPrice, &out.Currency, &prefOut, &out.Attrs,
+		&out.FinanceItemID, &out.FinanceStatus); err != nil {
 		return nil, err
 	}
 	if prefOut != nil {

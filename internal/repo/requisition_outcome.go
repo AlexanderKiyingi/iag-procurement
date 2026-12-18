@@ -602,7 +602,7 @@ func (p *Procurement) enqueueGrnPosted(ctx context.Context, tx pgx.Tx, g *models
 		var out []events.GrnPostedLine
 		for rows.Next() {
 			var l events.GrnPostedLine
-			if err := rows.Scan(&l.SKU, &l.Qty, &l.UOM, &l.UnitPrice); err != nil {
+			if err := rows.Scan(&l.FinanceItemID, &l.SKU, &l.Qty, &l.UOM, &l.UnitPrice); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -613,7 +613,7 @@ func (p *Procurement) enqueueGrnPosted(ctx context.Context, tx pgx.Tx, g *models
 		return out, err
 	}
 	lines, err := scanLines(`
-		SELECT i.sku, gl.qty, i.uom, COALESCE(gl.unit_price, 0)
+		SELECT COALESCE(i.finance_item_id::text, ''), i.sku, gl.qty, i.uom, COALESCE(gl.unit_price, 0)
 		FROM grn_lines gl
 		JOIN items i ON i.id = gl.item_id
 		WHERE gl.grn_id = $1
@@ -625,7 +625,7 @@ func (p *Procurement) enqueueGrnPosted(ctx context.Context, tx pgx.Tx, g *models
 		// Legacy receipt with no lines: it recognises the whole PO remainder, so
 		// the PO lines are the best description of what it received.
 		if lines, err = scanLines(`
-			SELECT i.sku, pl.qty, i.uom, COALESCE(pl.unit_price, 0)
+			SELECT COALESCE(i.finance_item_id::text, ''), i.sku, pl.qty, i.uom, COALESCE(pl.unit_price, 0)
 			FROM po_lines pl
 			JOIN items i ON i.id = pl.item_id
 			WHERE pl.po_id = $1
