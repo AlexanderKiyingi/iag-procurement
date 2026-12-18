@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alvor-technologies/iag-platform-go/approvalchain"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"iag-procurement/backend/internal/models"
@@ -72,6 +73,9 @@ func (p *Procurement) SetInvoiceVarianceTolerance(pct float64) { p.invoiceVarian
 // one of these started failing with "invalid input syntax for type uuid" —
 // migration 031 moved the number to its own doc_no column and left the key to
 // the column's own DEFAULT gen_random_uuid().
+//
+// Requisition and PO numbers carry their year: build those with newDocNoFor,
+// never with a year written into the prefix.
 func newDocNo(prefix string) string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
@@ -93,8 +97,7 @@ func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, reques
 		}
 		total = *totalFromLines(a.Lines, &total)
 	}
-	docNo := newDocNo("PR-2026")
-	now := time.Now().UTC()
+	now := docNow().UTC()
 	createdDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 
 	// Budget: resolved from the dept when omitted; a named one must be the
@@ -111,11 +114,14 @@ func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, reques
 	defer tx.Rollback(ctx)
 
 	var id string
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id, notes)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-		docNo, title, dept, requester, priority, status, createdDay, neededBy, total, currency, budgetID, strings.TrimSpace(notes),
-	).Scan(&id); err != nil {
+	docNo, err := insertWithDocNo(ctx, tx, docKindRequisition, now, requisitionsDocNoKey, func(q pgx.Tx, docNo string) error {
+		return q.QueryRow(ctx, `
+			INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id, notes)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+			docNo, title, dept, requester, priority, status, createdDay, neededBy, total, currency, budgetID, strings.TrimSpace(notes),
+		).Scan(&id)
+	})
+	if err != nil {
 		return nil, err
 	}
 	if err := applyRequisitionAssignment(ctx, tx, id, firstAssignment(assignment)); err != nil {
@@ -175,8 +181,7 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 		total += ln.Qty * ln.Price
 	}
 
-	docNo := newDocNo("PO-2026")
-	now := time.Now().UTC()
+	now := docNow().UTC()
 	createdDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	status := p.poInitialStatus(total)
 
@@ -196,11 +201,14 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 	}
 
 	var id string
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO purchase_orders (doc_no, vendor_id, title, total, currency, status, created_at, expected_date, budget_id, requisition_id, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,'')::uuid,$11) RETURNING id`,
-		docNo, vendorID, title, total, currency, status, createdDay, expectedDate, budgetID, strings.TrimSpace(requisitionID), auditUser,
-	).Scan(&id); err != nil {
+	docNo, err := insertWithDocNo(ctx, tx, docKindPurchaseOrder, now, purchaseOrdersDocNoKey, func(q pgx.Tx, docNo string) error {
+		return q.QueryRow(ctx, `
+			INSERT INTO purchase_orders (doc_no, vendor_id, title, total, currency, status, created_at, expected_date, budget_id, requisition_id, created_by)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,'')::uuid,$11) RETURNING id`,
+			docNo, vendorID, title, total, currency, status, createdDay, expectedDate, budgetID, strings.TrimSpace(requisitionID), auditUser,
+		).Scan(&id)
+	})
+	if err != nil {
 		return nil, err
 	}
 
