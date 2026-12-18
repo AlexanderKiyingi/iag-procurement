@@ -107,8 +107,7 @@ func (p *Procurement) ImportPMRequisition(ctx context.Context, in PMImport) (*mo
 	// them (no envelope) until procurement sets one, so no request is lost
 	// and the sender still hears an outcome.
 
-	docNo := newDocNo("PR-2026")
-	now := time.Now().UTC()
+	now := docNow().UTC()
 	createdDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 
 	tx, err := p.pool.Begin(ctx)
@@ -125,12 +124,15 @@ func (p *Procurement) ImportPMRequisition(ctx context.Context, in PMImport) (*mo
 		pmOwnerArg = pmOwner
 	}
 	var id string
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id, pm_requisition_id, pm_workspace_owner, payee, justification, pm_kind, upstream_approval, pm_project_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,$8,$9,NULLIF($10,'')::uuid,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
-		docNo, title, dept, requester, priority, status, createdDay, total, currency, strings.TrimSpace(budgetID), pmID, pmOwnerArg,
-		strings.TrimSpace(payee), strings.TrimSpace(justification), kind, in.Upstream, strings.TrimSpace(in.PMProjectID),
-	).Scan(&id); err != nil {
+	docNo, err := insertWithDocNo(ctx, tx, docKindRequisition, now, requisitionsDocNoKey, func(q pgx.Tx, docNo string) error {
+		return q.QueryRow(ctx, `
+			INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id, pm_requisition_id, pm_workspace_owner, payee, justification, pm_kind, upstream_approval, pm_project_id)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,$8,$9,NULLIF($10,'')::uuid,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
+			docNo, title, dept, requester, priority, status, createdDay, total, currency, strings.TrimSpace(budgetID), pmID, pmOwnerArg,
+			strings.TrimSpace(payee), strings.TrimSpace(justification), kind, in.Upstream, strings.TrimSpace(in.PMProjectID),
+		).Scan(&id)
+	})
+	if err != nil {
 		return nil, err
 	}
 

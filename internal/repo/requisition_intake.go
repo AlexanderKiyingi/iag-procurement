@@ -111,8 +111,7 @@ func (p *Procurement) CreateInboundRequest(ctx context.Context, in InboundReques
 	budgetID := strings.TrimSpace(in.BudgetID)
 	justification := strings.TrimSpace(in.Justification)
 
-	docNo := newDocNo("PR-2026")
-	now := time.Now().UTC()
+	now := docNow().UTC()
 	createdDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 
 	tx, err := p.pool.Begin(ctx)
@@ -122,12 +121,15 @@ func (p *Procurement) CreateInboundRequest(ctx context.Context, in InboundReques
 	defer tx.Rollback(ctx)
 
 	var id string
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id, justification, origin_system, origin_ref)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,'')::uuid,$12,$13,$14) RETURNING id`,
-		docNo, title, dept, requester, priority, status, createdDay, in.NeededBy,
-		total, currency, budgetID, justification, originSystem, originRef,
-	).Scan(&id); err != nil {
+	docNo, err := insertWithDocNo(ctx, tx, docKindRequisition, now, requisitionsDocNoKey, func(q pgx.Tx, docNo string) error {
+		return q.QueryRow(ctx, `
+			INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, needed_by, total, currency, budget_id, justification, origin_system, origin_ref)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,'')::uuid,$12,$13,$14) RETURNING id`,
+			docNo, title, dept, requester, priority, status, createdDay, in.NeededBy,
+			total, currency, budgetID, justification, originSystem, originRef,
+		).Scan(&id)
+	})
+	if err != nil {
 		// Concurrent duplicate: the unique (origin_system, origin_ref) index fired.
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {

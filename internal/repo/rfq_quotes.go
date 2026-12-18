@@ -487,11 +487,13 @@ func (p *Procurement) saveQuote(ctx context.Context, tx pgx.Tx, st rfqState, quo
 	}
 
 	if quoteID == "" {
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO rfq_quotes (rfq_id, vendor_id, amount, currency, notes, created_at, created_by, doc_no, submitted_by, submitted_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$6) RETURNING id::text`,
-			st.id, strings.TrimSpace(in.VendorID), amount, currency, strings.TrimSpace(in.Notes), now, actor, newDocNo("QT"), submittedBy,
-		).Scan(&quoteID); err != nil {
+		if _, err := insertWithPlainDocNo(ctx, tx, "QT", rfqQuotesDocNoKey, func(q pgx.Tx, docNo string) error {
+			return q.QueryRow(ctx, `
+				INSERT INTO rfq_quotes (rfq_id, vendor_id, amount, currency, notes, created_at, created_by, doc_no, submitted_by, submitted_at)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$6) RETURNING id::text`,
+				st.id, strings.TrimSpace(in.VendorID), amount, currency, strings.TrimSpace(in.Notes), now, actor, docNo, submittedBy,
+			).Scan(&quoteID)
+		}); err != nil {
 			return "", 0, err
 		}
 	} else {
@@ -860,7 +862,7 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 	if s := strings.ToLower(strings.TrimSpace(st.status)); s == "awarded" || s == "cancelled" {
 		return nil, fmt.Errorf("%w: RFQ %s is already %s", ErrInvalidArgument, rfqID, st.status)
 	}
-	now := time.Now().UTC()
+	now := docNow().UTC()
 	if st.sealedAt(now) {
 		return nil, fmt.Errorf("%w: RFQ is sealed until %s; it can be awarded after evaluation", ErrConflict, deref(st.sealedUntil(now)))
 	}
@@ -955,11 +957,13 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 		title = "Awarded from " + rfqID
 	}
 	var poID string
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO purchase_orders (doc_no, vendor_id, title, total, currency, status, created_at, expected_date, budget_id, requisition_id, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,'')::uuid,$10::uuid,$11) RETURNING id::text`,
-		newDocNo("PO-2026"), win.VendorID, title, total, currencyOrBase(win.Currency), status, createdDay, expectedDate, budgetID, st.requisitionID, auditUser,
-	).Scan(&poID); err != nil {
+	if _, err := insertWithDocNo(ctx, tx, docKindPurchaseOrder, now, purchaseOrdersDocNoKey, func(q pgx.Tx, docNo string) error {
+		return q.QueryRow(ctx, `
+			INSERT INTO purchase_orders (doc_no, vendor_id, title, total, currency, status, created_at, expected_date, budget_id, requisition_id, created_by)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,'')::uuid,$10::uuid,$11) RETURNING id::text`,
+			docNo, win.VendorID, title, total, currencyOrBase(win.Currency), status, createdDay, expectedDate, budgetID, st.requisitionID, auditUser,
+		).Scan(&poID)
+	}); err != nil {
 		return nil, err
 	}
 	for _, l := range poLines {
