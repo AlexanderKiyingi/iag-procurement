@@ -59,7 +59,8 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 
 	{
 		rows, err := s.pool.Query(ctx, `
-		SELECT id, sku, name, category, uom, stock, reorder, last_price, currency, preferred_vendor_id, attrs
+		SELECT id, sku, name, category, uom, stock, reorder, last_price, currency, preferred_vendor_id, attrs,
+		       COALESCE(finance_item_id::text, ''), finance_status
 		FROM items ORDER BY id`)
 		if err != nil {
 			return nil, fmt.Errorf("items: %w", err)
@@ -69,7 +70,8 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 			var pref *string
 			// The seed payload is a read path too; an item whose bag is only
 			// returned by the paginated list would appear to lose it here.
-			if err := rows.Scan(&it.ID, &it.SKU, &it.Name, &it.Category, &it.UOM, &it.Stock, &it.Reorder, &it.LastPrice, &it.Currency, &pref, &it.Attrs); err != nil {
+			if err := rows.Scan(&it.ID, &it.SKU, &it.Name, &it.Category, &it.UOM, &it.Stock, &it.Reorder, &it.LastPrice, &it.Currency, &pref, &it.Attrs,
+				&it.FinanceItemID, &it.FinanceStatus); err != nil {
 				rows.Close()
 				return nil, err
 			}

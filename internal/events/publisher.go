@@ -99,9 +99,13 @@ func (p *Publisher) Close() error {
 
 // GrnPostedLine is one PO line included in procurement.grn.posted for warehouse intake.
 type GrnPostedLine struct {
-	SKU string  `json:"sku"`
-	Qty float64 `json:"qty"`
-	UOM string  `json:"uom"`
+	// FinanceItemID is finance's stock item id when the procurement item is
+	// linked to one (items.finance_item_id); "" otherwise. Warehouse links its
+	// items to the same id, so it can match on it before the SKU.
+	FinanceItemID string  `json:"finance_item_id,omitempty"`
+	SKU           string  `json:"sku"`
+	Qty           float64 `json:"qty"`
+	UOM           string  `json:"uom"`
 	// UnitPrice is the purchase cost per unit, so warehouse can value the
 	// intake for weighted-average costing instead of receiving it unpriced.
 	UnitPrice float64 `json:"unit_price"`

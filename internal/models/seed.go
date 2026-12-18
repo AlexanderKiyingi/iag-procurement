@@ -40,6 +40,12 @@ type Item struct {
 	LastPrice       float64 `json:"lastPrice"`
 	Currency        string  `json:"currency"`
 	PreferredVendor string  `json:"preferredVendor"`
+	// FinanceItemID links a stock item to finance's item master, which owns
+	// stock items; "" for items finance does not hold (services, fees) and
+	// for stock items not linked yet. FinanceStatus mirrors its status
+	// (draft, active, retired).
+	FinanceItemID string `json:"financeItemId,omitempty"`
+	FinanceStatus string `json:"financeStatus,omitempty"`
 	// Attrs is a caller-owned extension bag (migration 030). Procurement stores
 	// it and hands it back; it never reads it. Raw JSON so this service takes no
 	// position on a shape it does not own.

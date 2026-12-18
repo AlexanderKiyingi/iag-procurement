@@ -302,6 +302,7 @@ func main() {
 			GroupID:          cfg.KafkaFinanceGroup,
 			Topic:            cfg.KafkaFinanceTopic,
 			PaymentWriteback: cfg.FinancePaymentWritebackEnabled,
+			FollowItems:      cfg.FollowItems,
 		}, procurementRepo)
 		go func() {
 			if err := financeConsumer.Run(workerCtx); err != nil && workerCtx.Err() == nil {

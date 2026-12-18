@@ -30,6 +30,9 @@ type FinanceConfig struct {
 	// PaymentWriteback enables finance.payment.made → vendor payment reflection.
 	// Budget mirror (finance.budget.upserted) is always on when this consumer runs.
 	PaymentWriteback bool
+	// FollowItems applies finance.stock_item.* to procurement's items
+	// (PROCUREMENT_FOLLOW_ITEMS). Off, those events are ignored.
+	FollowItems bool
 }
 
 type Finance struct {
@@ -124,6 +127,11 @@ func (c *Finance) handle(ctx context.Context, raw []byte) error {
 		return c.handlePaymentMade(ctx, env)
 	case financeBudgetUpserted:
 		return c.handleBudgetUpserted(ctx, env)
+	case repo.FinanceItemCreated, repo.FinanceItemUpdatedEvent, repo.FinanceItemStatusChanged:
+		if !c.cfg.FollowItems {
+			return nil
+		}
+		return c.handleStockItem(ctx, env)
 	default:
 		return nil
 	}
@@ -221,6 +229,32 @@ func (c *Finance) handleBudgetUpserted(ctx context.Context, env financeEnvelope)
 		code, cc, amount.StringFixed(2), b.Allocated, d.Version, b.ID)
 	if env.ID != "" {
 		return c.repo.MarkEventProcessed(ctx, env.ID)
+	}
+	return nil
+}
+
+// handleStockItem makes procurement's item list follow one finance stock
+// item (finance owns stock items). A malformed event is logged and dropped:
+// it will not get better on a retry.
+func (c *Finance) handleStockItem(ctx context.Context, env financeEnvelope) error {
+	var data map[string]any
+	if len(env.Data) > 0 {
+		if err := json.Unmarshal(env.Data, &data); err != nil {
+			log.Printf("procurement: dropping malformed %s %s: %v", env.Type, env.ID, err)
+			return nil
+		}
+	}
+	fi, err := repo.ParseFinanceItem(data)
+	if err != nil {
+		log.Printf("procurement: dropping %s %s: %v", env.Type, env.ID, err)
+		return nil
+	}
+	outcome, err := c.repo.ApplyFinanceItem(ctx, fi)
+	if err != nil {
+		return err
+	}
+	if outcome != repo.FinanceItemUpdated {
+		log.Printf("procurement: finance item %s: %s", fi.Code, outcome)
 	}
 	return nil
 }

@@ -53,7 +53,13 @@ type Config struct {
 	// requisitions (PROCUREMENT_LOW_STOCK_REQUISITIONS=true). Off by default.
 	LowStockRequisitions bool
 	// LowStockDept is charged when the warehouse names no using department.
-	LowStockDept          string
+	LowStockDept string
+	// FollowItems: finance.stock_item.* links, refreshes and creates
+	// procurement items (PROCUREMENT_FOLLOW_ITEMS=true). Finance owns every
+	// stock item. Off by default; switch on, then have finance resend its
+	// list (POST /v1/admin/stock-items/republish on finance).
+	FollowItems bool
+
 	KafkaFleetTopic       string
 	KafkaFinanceTopic     string
 	KafkaConsumerGroup    string
@@ -199,6 +205,7 @@ func Load() (*Config, error) {
 		KafkaOperationsTopic:  getenv("KAFKA_OPERATIONS_TOPIC", "iag.operations"),
 		LowStockRequisitions:  strings.EqualFold(os.Getenv("PROCUREMENT_LOW_STOCK_REQUISITIONS"), "true"),
 		LowStockDept:          strings.TrimSpace(os.Getenv("PROCUREMENT_LOW_STOCK_DEPT")),
+		FollowItems:           strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_FOLLOW_ITEMS")), "true"),
 		KafkaFleetTopic:       getenv("KAFKA_FLEET_TOPIC", "iag.fleet"),
 		KafkaFinanceTopic:     getenv("KAFKA_FINANCE_TOPIC", "iag.finance"),
 		KafkaConsumerGroup:    getenv("KAFKA_CONSUMER_GROUP", "iag.procurement.commercial"),
