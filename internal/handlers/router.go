@@ -136,6 +136,7 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/purchase-orders/approval-tiers", a.listPOApprovalTiers)
 				data.GET("/admin/approval-tiers/:kind", a.getApprovalTiers)
 				data.GET("/requisitions/by-origin", a.getRequisitionByOrigin)
+				data.GET("/admin/fleet-fuel/backfill", a.fleetFuelBackfill)
 				// Desk-based approval, alongside the amount-band tiers above.
 				data.GET("/requisitions/approval-chains", a.listApprovalChains)
 				data.GET("/requisitions/approval-chains/:chain", a.getApprovalChain)

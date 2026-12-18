@@ -285,6 +285,7 @@ func main() {
 				Brokers: cfg.KafkaBrokers,
 				GroupID: cfg.KafkaFleetGroup,
 				Topic:   cfg.KafkaFleetTopic,
+				Since:   cfg.FleetFuelSince,
 			}, procurementRepo)
 			go func() {
 				if err := fleetConsumer.Run(workerCtx); err != nil && workerCtx.Err() == nil {
