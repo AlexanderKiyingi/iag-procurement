@@ -129,6 +129,9 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/seed", a.getSeed)
 				data.GET("/vendors", a.listVendors)
 				data.GET("/items", a.listItems)
+				// Stock items no warehouse item has claimed, for the stores
+				// desk to resolve (warehouse owns stock items).
+				data.GET("/items/unlinked", a.listUnlinkedItems)
 				data.GET("/budgets", a.listBudgets)
 				data.GET("/fx-rates", a.listFXRates)
 				data.GET("/requisitions", a.listRequisitions)
@@ -618,4 +621,16 @@ func (a *API) listAudit(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, d.Audit)
+}
+
+func (a *API) listUnlinkedItems(c *gin.Context) {
+	if a.procurement == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "database not configured"})
+		return
+	}
+	rows, err := a.procurement.ListUnlinkedStockItems(c.Request.Context())
+	if mapProcurementErr(c, err) {
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": rows})
 }

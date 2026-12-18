@@ -33,6 +33,7 @@ const OriginWarehouse = "warehouse"
 
 // LowStock is one below-minimum item as the warehouse lowstock job reports it.
 type LowStock struct {
+	ItemID     string // warehouse item id
 	SKU        string
 	Name       string
 	UOM        string
@@ -59,7 +60,8 @@ func ParseLowStock(data map[string]any) LowStock {
 		return 0
 	}
 	return LowStock{
-		SKU: str("sku"), Name: str("name"), UOM: str("uom"), BinCode: str("bin_code"),
+		ItemID: str("item_id"),
+		SKU:    str("sku"), Name: str("name"), UOM: str("uom"), BinCode: str("bin_code"),
 		Department: str("department"),
 		Qty:        num("qty"), MinQty: num("min_qty"), MaxQty: num("max_qty"), ReorderQty: num("reorder_qty"),
 	}
@@ -152,11 +154,15 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 		}
 	}
 
-	// Price the line from procurement's own catalogue when it knows the SKU.
+	// Price the line from procurement's own catalogue: the item linked to this
+	// warehouse item, else one with the same SKU.
 	var itemID string
 	var lastPrice float64
 	err = p.pool.QueryRow(ctx, `
-		SELECT id::text, last_price::float8 FROM items WHERE lower(sku) = lower($1) ORDER BY id LIMIT 1`, l.SKU,
+		SELECT id::text, last_price::float8 FROM items
+		WHERE ($2 <> '' AND warehouse_item_id::text = $2) OR lower(sku) = lower($1)
+		ORDER BY ($2 <> '' AND warehouse_item_id::text = $2) DESC, id
+		LIMIT 1`, l.SKU, l.ItemID,
 	).Scan(&itemID, &lastPrice)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, err

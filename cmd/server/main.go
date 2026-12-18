@@ -272,6 +272,7 @@ func main() {
 
 			LowStockRequisitions: cfg.LowStockRequisitions,
 			LowStockDept:         cfg.LowStockDept,
+			FollowWarehouseItems: cfg.FollowWarehouseItems,
 		}, procurementRepo)
 		go func() {
 			if err := opsConsumer.Run(workerCtx); err != nil && workerCtx.Err() == nil {

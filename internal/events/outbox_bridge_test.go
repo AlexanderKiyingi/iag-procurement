@@ -56,3 +56,32 @@ func TestBuildPurchaseRequisitionOutcomeAndGrnPosted(t *testing.T) {
 		}
 	}
 }
+
+// A line linked to a warehouse item carries its id so warehouse matches on it
+// before the SKU; an unlinked line (a service, or not linked yet) sends none.
+func TestBuildGrnPostedLineItemID(t *testing.T) {
+	_, body, err := BuildGrnPosted(GrnPosted{GrnID: "g", PoID: "p", Lines: []GrnPostedLine{
+		{ItemID: "6f1c2d3e-0000-4000-8000-000000000001", SKU: "FLT-OIL", Qty: 2, UOM: "l"},
+		{SKU: "SVC-TOW", Qty: 1},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env struct {
+		Data struct {
+			Lines []map[string]any `json:"lines"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		t.Fatal(err)
+	}
+	if len(env.Data.Lines) != 2 {
+		t.Fatalf("lines = %v", env.Data.Lines)
+	}
+	if got := env.Data.Lines[0]["item_id"]; got != "6f1c2d3e-0000-4000-8000-000000000001" {
+		t.Errorf("linked line item_id = %v", got)
+	}
+	if _, ok := env.Data.Lines[1]["item_id"]; ok {
+		t.Errorf("unlinked line sent item_id: %v", env.Data.Lines[1])
+	}
+}

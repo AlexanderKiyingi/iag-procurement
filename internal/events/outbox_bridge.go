@@ -200,6 +200,9 @@ func BuildGrnPosted(g GrnPosted) (key string, payload []byte, err error) {
 				uom = "ea"
 			}
 			line := map[string]any{"sku": l.SKU, "qty": l.Qty, "uom": uom}
+			if l.ItemID != "" {
+				line["item_id"] = l.ItemID
+			}
 			if l.UnitPrice > 0 {
 				line["unit_price"] = l.UnitPrice
 			}

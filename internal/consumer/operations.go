@@ -17,6 +17,7 @@ import (
 // Event types procurement consumes on iag.operations.
 const (
 	warehouseStockBelowMinimum = "warehouse.stock.below_minimum"
+	warehouseItemUpserted      = "warehouse.item.upserted"
 	procurementRequested       = "procurement.requested"
 )
 
@@ -31,6 +32,9 @@ type OperationsConfig struct {
 	// LowStockDept is charged when the warehouse names no using department
 	// (PROCUREMENT_LOW_STOCK_DEPT).
 	LowStockDept string
+	// FollowWarehouseItems applies warehouse.item.upserted to procurement's
+	// items (PROCUREMENT_FOLLOW_WAREHOUSE_ITEMS). Off, the event is ignored.
+	FollowWarehouseItems bool
 }
 
 type Operations struct {
@@ -103,6 +107,11 @@ func (c *Operations) handle(ctx context.Context, raw []byte) error {
 		return err
 	}
 	switch env.Type {
+	case warehouseItemUpserted:
+		if !c.cfg.FollowWarehouseItems {
+			return nil
+		}
+		return c.handleWarehouseItem(ctx, env)
 	case warehouseStockBelowMinimum:
 		var data map[string]any
 		if len(env.Data) > 0 {
@@ -176,5 +185,31 @@ func (c *Operations) handleProcurementRequest(ctx context.Context, eventID, sour
 		return err
 	}
 	log.Printf("procurement: imported request from %s ref=%s -> %s", originSystem, originRef, row.ID)
+	return nil
+}
+
+// handleWarehouseItem makes procurement's item list follow one warehouse item
+// (warehouse owns stock items). A malformed event is logged and dropped: it
+// will not get better on a retry.
+func (c *Operations) handleWarehouseItem(ctx context.Context, env opsEnvelope) error {
+	var data map[string]any
+	if len(env.Data) > 0 {
+		if err := json.Unmarshal(env.Data, &data); err != nil {
+			log.Printf("procurement: dropping malformed warehouse.item.upserted %s: %v", env.ID, err)
+			return nil
+		}
+	}
+	wi, err := repo.ParseWarehouseItem(data)
+	if err != nil {
+		log.Printf("procurement: dropping warehouse.item.upserted %s: %v", env.ID, err)
+		return nil
+	}
+	outcome, err := c.repo.ApplyWarehouseItem(ctx, wi)
+	if err != nil {
+		return err
+	}
+	if outcome != repo.WarehouseItemUpdated && outcome != repo.WarehouseItemStale {
+		log.Printf("procurement: warehouse item %s (%s): %s", wi.SKU, wi.ItemID, outcome)
+	}
 	return nil
 }
