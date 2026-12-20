@@ -405,6 +405,13 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 		return nil
 	}
 	posted := grnPosted(g.Status)
+	if !posted {
+		// Un-posting or deleting a receipt reverses what it did; goods that went
+		// back to the supplier depend on it.
+		if err := assertNoReturns(ctx, tx, g.ID); err != nil {
+			return err
+		}
+	}
 
 	var alreadyRecognized, qtyApplied bool
 	var recognizedAmount decimal.Decimal
@@ -571,7 +578,7 @@ func (p *Procurement) recomputePOReceiptStatus(ctx context.Context, tx pgx.Tx, p
 	var anyReceived bool
 	if err := tx.QueryRow(ctx, `
 		SELECT COUNT(*),
-		       COUNT(*) FILTER (WHERE received_qty >= qty),
+		       COUNT(*) FILTER (WHERE received_qty >= qty - closed_qty),
 		       COALESCE(BOOL_OR(received_qty > 0), FALSE)
 		FROM po_lines WHERE po_id = $1`, poID,
 	).Scan(&lineCount, &fullyReceived, &anyReceived); err != nil {

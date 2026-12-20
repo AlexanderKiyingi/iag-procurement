@@ -226,6 +226,9 @@ type PoLine struct {
 	// MaxQty is the most that may be received on the line in all: Qty plus the
 	// over-receipt percentage. Set on the order list and detail.
 	MaxQty float64 `json:"maxQty,omitempty"`
+	// ClosedQty is the part of Qty a return closed: it will not be delivered
+	// (migration 060). The line expects Qty - ClosedQty.
+	ClosedQty float64 `json:"closedQty,omitempty"`
 }
 
 type Po struct {
@@ -306,6 +309,8 @@ type Grn struct {
 // GrnLine is one received line on a goods receipt; its qty*unitPrice drives
 // proportional budget spend recognition.
 type GrnLine struct {
+	// ID names the received line, for a return to say which one came back.
+	ID int `json:"id,omitempty"`
 	// PoLineID is the order line received (migration 057). Needed only when the
 	// order has the item on more than one open line. Unit price comes from the
 	// order line; UnitPrice is used only on a receipt with no order.

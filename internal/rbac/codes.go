@@ -63,15 +63,20 @@ const (
 	DeleteInvoice = "procurement.delete_invoice"
 	// ApproveInvoice gates POST /invoices/:id/approve, which enforces a cleared
 	// three-way match before an invoice can be sent to finance for payment.
-	ApproveInvoice   = "procurement.approve_invoice"
-	AddContract      = "procurement.add_contract"
-	ChangeContract   = "procurement.change_contract"
-	DeleteContract   = "procurement.delete_contract"
-	ViewAPIAudit     = "audit.view_api_log"
-	ViewInbox        = "procurement.view_inbox"
-	EmitNotification = "procurement.emit_notification"
-	ViewOwnPO        = "procurement.view_own_po"
-	ViewOwnInvoice   = "procurement.view_own_invoice"
+	ApproveInvoice = "procurement.approve_invoice"
+	// AddSupplierReturn draws up, edits, sends, settles and cancels supplier
+	// returns and raises claim notes; ApproveSupplierReturn approves one (a
+	// second person than the one who drew it up).
+	AddSupplierReturn     = "procurement.add_supplier_return"
+	ApproveSupplierReturn = "procurement.approve_supplier_return"
+	AddContract           = "procurement.add_contract"
+	ChangeContract        = "procurement.change_contract"
+	DeleteContract        = "procurement.delete_contract"
+	ViewAPIAudit          = "audit.view_api_log"
+	ViewInbox             = "procurement.view_inbox"
+	EmitNotification      = "procurement.emit_notification"
+	ViewOwnPO             = "procurement.view_own_po"
+	ViewOwnInvoice        = "procurement.view_own_invoice"
 	// Supplier portal tender (decision D6): invited RFQs and own quotes.
 	ViewOwnRfq     = "procurement.view_own_rfq"
 	SubmitOwnQuote = "procurement.submit_own_quote"

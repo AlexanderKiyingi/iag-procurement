@@ -44,6 +44,8 @@ func PermissionDescriptors() []PermissionDescriptor {
 		{Name: "procurement.add_invoice", Description: "Capture vendor invoices"},
 		{Name: "procurement.change_invoice", Description: "Update vendor invoices"},
 		{Name: "procurement.delete_invoice", Description: "Delete vendor invoices"},
+		{Name: "procurement.add_supplier_return", Description: "Draw up, send, settle and cancel supplier returns; raise claim notes"},
+		{Name: "procurement.approve_supplier_return", Description: "Approve supplier returns before the goods go back"},
 		{Name: "procurement.add_contract", Description: "Create vendor contracts"},
 		{Name: "procurement.change_contract", Description: "Update vendor contracts"},
 		{Name: "procurement.delete_contract", Description: "Delete vendor contracts"},

@@ -344,7 +344,7 @@ func (p *Procurement) SubmitDeliveryNote(ctx context.Context, vendorID, poID str
 		return nil, fmt.Errorf("%w: nothing can ship against an order in status %q", ErrConflict, po.status)
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT pl.item_id::text, SUM(pl.qty) - SUM(pl.received_qty)
+		SELECT pl.item_id::text, SUM(pl.qty) - SUM(pl.closed_qty) - SUM(pl.received_qty)
 		       - COALESCE((SELECT SUM(dl.qty) FROM delivery_note_lines dl JOIN delivery_notes dn ON dn.id = dl.delivery_note_id
 		                   WHERE dn.po_id = pl.po_id AND dn.status = 'Submitted' AND dl.item_id = pl.item_id), 0)
 		FROM po_lines pl WHERE pl.po_id::text = $1 GROUP BY pl.po_id, pl.item_id`, poID)

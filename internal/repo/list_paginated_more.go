@@ -166,7 +166,7 @@ func (p *Procurement) ListGrns(ctx context.Context, limit, offset int, q string)
 	}
 
 	lineRows, err := p.pool.Query(ctx, `
-		SELECT grn_id, item_id, qty, unit_price, po_line_id FROM grn_lines WHERE grn_id = ANY($1) ORDER BY grn_id, id`, ids)
+		SELECT grn_id, item_id, qty, unit_price, po_line_id, id FROM grn_lines WHERE grn_id = ANY($1) ORDER BY grn_id, id`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +175,7 @@ func (p *Procurement) ListGrns(ctx context.Context, limit, offset int, q string)
 	for lineRows.Next() {
 		var grnID string
 		var ln models.GrnLine
-		if err := lineRows.Scan(&grnID, &ln.ItemID, &ln.Qty, &ln.UnitPrice, &ln.PoLineID); err != nil {
+		if err := lineRows.Scan(&grnID, &ln.ItemID, &ln.Qty, &ln.UnitPrice, &ln.PoLineID, &ln.ID); err != nil {
 			return nil, err
 		}
 		byGRN[grnID] = append(byGRN[grnID], ln)

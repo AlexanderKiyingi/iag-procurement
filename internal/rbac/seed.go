@@ -55,6 +55,8 @@ var bootstrapPermissions = []permDef{
 	{AddInvoice, "Can add invoice", "Capture vendor invoices"},
 	{ChangeInvoice, "Can change invoice", "Update vendor invoices"},
 	{ApproveInvoice, "Can approve invoice", "Approve matched invoices for payment"},
+	{AddSupplierReturn, "Can add supplier return", "Draw up, send, settle and cancel supplier returns; raise claim notes"},
+	{ApproveSupplierReturn, "Can approve supplier return", "Approve supplier returns before the goods go back"},
 	{DeleteInvoice, "Can delete invoice", "Delete vendor invoices"},
 	{AddContract, "Can add contract", "Create vendor contracts"},
 	{ChangeContract, "Can change contract", "Update vendor contracts"},
