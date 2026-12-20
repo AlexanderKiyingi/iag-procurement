@@ -172,3 +172,10 @@ Any service (stores/warehouse, fleet, etc.) can ask procurement to source someth
 - [Platform integration](docs/PLATFORM_INTEGRATION.md)
 
 Registry: [`subrepos.json`](../../../subrepos.json)
+
+## Stand-ins and approval reminders (migration 065)
+
+- `POST /approvals/stand-ins {standIn, forUser?, from, to, note?}` names who covers whom between two dates (naming someone other than yourself needs `procurement.manage_approval_chains`). `GET /approvals/stand-ins?active=1`, `POST /approvals/stand-ins/:id/revoke` (the covered person or an approvals administrator).
+- To sign for someone, call the usual approve endpoint with `?onBehalfOf=<their email>` (or header `X-On-Behalf-Of`). The signature reads `x@… for y@…`. No permission is lent: the stand-in must already hold the approval permission. Self-approval and signing two levels of one document stay blocked for both people.
+- `GET /approvals/waiting?mine=1` lists what is waiting, with `waitingSince` and `waitingWorkingDays` (Mon–Fri; public holidays are not known). The desk queue rows carry the same two fields.
+- Reminders are off until `reminders_enabled` is `on`. After `reminder_after_days` (2) working days the holders of the step's permission get an in-app reminder; after `reminder_escalate_days` (5) the holders of the next level do. Each is written once per document, step and start of wait, by one runner at a time (advisory lock). A reminder never approves anything. `GET /approvals/reminders`.

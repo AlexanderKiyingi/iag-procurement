@@ -45,7 +45,7 @@ func assertNotEnteredBy(ctx context.Context, tx pgx.Tx, id, actor string) error 
 	if err := tx.QueryRow(ctx, `SELECT `+invoiceEnteredBySQL+` FROM invoices WHERE id::text = $1`, id).Scan(&enteredBy); err != nil {
 		return err
 	}
-	if sameActor(enteredBy, actor) {
+	if actorsOverlap(enteredBy, actor) {
 		return fmt.Errorf("%w: you entered this invoice; another person must approve it", ErrForbidden)
 	}
 	return nil

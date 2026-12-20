@@ -18,8 +18,18 @@ func startSupplierWorkers(ctx context.Context, svc *notifications.Service, proc 
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
-		var lastQueued time.Time
+		var lastQueued, lastReminded time.Time
 		for {
+			if time.Since(lastReminded) > 15*time.Minute {
+				if n, err := proc.RunApprovalReminders(ctx); err != nil {
+					if ctx.Err() == nil {
+						log.Printf("approval reminders: %v", err)
+					}
+				} else if n > 0 {
+					log.Printf("approval reminders: wrote %d", n)
+				}
+				lastReminded = time.Now()
+			}
 			if time.Since(lastQueued) > 15*time.Minute {
 				if n, err := proc.QueueClosingSoonTenders(ctx); err != nil {
 					if ctx.Err() == nil {

@@ -166,7 +166,10 @@ func (p *Procurement) ApprovePurchaseOrder(ctx context.Context, poID, actor stri
 	if !strings.EqualFold(strings.TrimSpace(status), "pending approval") {
 		return nil, nil, fmt.Errorf("%w: purchase order is %s; only a Pending Approval order can be approved", ErrConflict, status)
 	}
-	if sameActor(actor, createdBy) {
+	if actor, err = p.standInActor(ctx, tx, actor); err != nil {
+		return nil, nil, err
+	}
+	if actorsOverlap(actor, createdBy) {
 		return nil, nil, fmt.Errorf("%w: creator cannot approve their own purchase order", ErrForbidden)
 	}
 	base, err := p.poBaseTotal(ctx, tx, poID, total)
@@ -183,7 +186,7 @@ func (p *Procurement) ApprovePurchaseOrder(ctx context.Context, poID, actor stri
 		return nil, nil, err
 	}
 	for _, s := range signed {
-		if sameActor(actor, s.By) {
+		if actorsOverlap(actor, s.By) {
 			return nil, nil, fmt.Errorf("%w: %s has already signed a tier on this purchase order; a different approver is required", ErrForbidden, actor)
 		}
 	}
