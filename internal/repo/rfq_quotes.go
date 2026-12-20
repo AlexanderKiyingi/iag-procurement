@@ -725,6 +725,8 @@ func (p *Procurement) SubmitVendorQuote(ctx context.Context, vendorID, rfqID str
 type RfqEvaluation struct {
 	Lines  []EvalLine  `json:"lines"`
 	Quotes []EvalQuote `json:"quotes"`
+	// Quorum is how many quotes counted against the minimum the rule asks for.
+	Quorum QuorumInfo `json:"quorum"`
 }
 
 // EvalLine is one RFQ line with every offer for it.
@@ -778,6 +780,9 @@ func (p *Procurement) EvaluateRfq(ctx context.Context, rfqID string) (*RfqEvalua
 	// Base-currency factor per quote, so ranks compare like with like.
 	factor := map[string]float64{}
 	out := &RfqEvaluation{Lines: []EvalLine{}, Quotes: []EvalQuote{}}
+	if out.Quorum, err = p.quorumInfo(ctx, p.pool, st.id); err != nil {
+		return nil, err
+	}
 	for _, q := range quotes {
 		eq := EvalQuote{QuoteID: q.ID, VendorID: q.VendorID, Amount: *q.Amount, Currency: q.Currency}
 		f, ok, err := fxRateToBaseQ(ctx, p.pool, q.Currency)
@@ -939,6 +944,21 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 		}
 	}
 
+	// The minimum number of quotes, and the requisition's lock before an order
+	// is pointed at it.
+	baseTotal, err := p.baseOf(ctx, tx, money(total), currencyOrBase(win.Currency))
+	rated := !errors.Is(err, ErrNoFXRate)
+	if err != nil && rated {
+		return nil, err
+	}
+	warnings, counted, required, err := p.checkQuorum(ctx, tx, st.id, baseTotal, rated, justification, auditUser)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockRequisition(ctx, tx, deref(st.requisitionID)); err != nil {
+		return nil, err
+	}
+
 	// Budget: explicit wins, else inherit the source requisition's budget.
 	budgetID = strings.TrimSpace(budgetID)
 	if budgetID == "" && st.requisitionID != nil {
@@ -978,8 +998,20 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 	if err := applyPOPaymentTerms(ctx, tx, poID, firstTerms(paymentTerms)); err != nil {
 		return nil, err
 	}
-	warnings, err := p.awardContractRules(ctx, tx, poID, win.VendorID, currencyOrBase(win.Currency), total, poLines, createdDay, auditUser)
+	contractWarn, err := p.awardContractRules(ctx, tx, poID, win.VendorID, currencyOrBase(win.Currency), total, poLines, createdDay, auditUser)
 	if err != nil {
+		return nil, err
+	}
+	warnings = append(warnings, contractWarn...)
+	over, err := p.checkRequisitionOverage(ctx, tx, deref(st.requisitionID), auditUser)
+	if err != nil {
+		return nil, err
+	}
+	warnings = append(warnings, over...)
+	if err := recordAward(ctx, tx, st.id, "single", win.ID, win.VendorID, poID, nil, counted, required, auditUser); err != nil {
+		return nil, err
+	}
+	if err := p.noteIfNotTopScored(ctx, tx, st, []string{win.ID}, auditUser); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE vendors SET open_pos = open_pos + 1 WHERE id::text = $1`, win.VendorID); err != nil {

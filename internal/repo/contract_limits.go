@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -222,49 +223,19 @@ func (p *Procurement) checkContractLimits(ctx context.Context, tx pgx.Tx, in con
 		newTotal := money(in.total)
 		onlyLess := in.prior != nil && strings.EqualFold(in.prior.currency, in.currency) && !newTotal.GreaterThan(in.prior.total)
 		if !onlyLess {
-			rows, err := tx.Query(ctx, `
-				SELECT total, COALESCE(currency, ''), COALESCE(fx_rate_to_base, 1), fx_rate_stamped_at IS NOT NULL
-				FROM purchase_orders
-				WHERE contract_id::text = $1 AND id::text <> $2 AND lower(status) NOT IN ('rejected', 'cancelled', 'canceled')`,
-				in.contractID, in.poID)
-			if err != nil {
-				return nil, err
+			ordered, err := p.liveOrdersBase(ctx, tx, "contract_id", in.contractID, in.poID)
+			var thisBase, limit decimal.Decimal
+			if err == nil {
+				thisBase, err = p.baseOf(ctx, tx, newTotal, in.currency)
 			}
-			type held struct {
-				total, rate decimal.Decimal
-				cur         string
-				stamped     bool
+			if err == nil {
+				limit, err = p.baseOf(ctx, tx, value, cur)
 			}
-			var others []held
-			for rows.Next() {
-				var h held
-				if err := rows.Scan(&h.total, &h.cur, &h.rate, &h.stamped); err != nil {
-					rows.Close()
-					return nil, err
-				}
-				others = append(others, h)
+			if errors.Is(err, ErrNoFXRate) {
+				// Without a rate the value cannot be compared; say so rather
+				// than stop an order that could be placed before.
+				return []string{fmt.Sprintf("Contract %s's value could not be checked: no exchange rate is on file for its currency or the order's.", name)}, nil
 			}
-			rows.Close()
-			if err := rows.Err(); err != nil {
-				return nil, err
-			}
-			ordered := decimal.Zero
-			for _, h := range others {
-				if h.stamped && h.rate.IsPositive() {
-					ordered = ordered.Add(toBaseAmount(h.total, h.rate))
-					continue
-				}
-				b, err := p.baseOf(ctx, tx, h.total, h.cur)
-				if err != nil {
-					return nil, err
-				}
-				ordered = ordered.Add(b)
-			}
-			thisBase, err := p.baseOf(ctx, tx, newTotal, in.currency)
-			if err != nil {
-				return nil, err
-			}
-			limit, err := p.baseOf(ctx, tx, value, cur)
 			if err != nil {
 				return nil, err
 			}
@@ -390,32 +361,31 @@ func (p *Procurement) contractRulesOnNewOrder(ctx context.Context, tx pgx.Tx, po
 // was lowered) keeps working. An order brought back to life (a rejected one
 // resubmitted) is checked as new.
 func (p *Procurement) checkContractOnEdit(ctx context.Context, tx pgx.Tx, poID, contractID, curStatus, nextStatus string,
-	change poChange, curTotal, newTotal float64, curCurrency, newCurrency string, priorLines []models.PoLine, actor string) error {
+	change poChange, curTotal, newTotal float64, curCurrency, newCurrency string, priorLines []models.PoLine, actor string) ([]string, error) {
 	dead := func(s string) bool { return s == "rejected" || s == "cancelled" || s == "canceled" }
 	if dead(nextStatus) {
-		return nil
+		return nil, nil
 	}
 	revived := dead(curStatus)
 	if !revived && !change.lines && !change.currency && !change.total {
-		return nil
+		return nil, nil
 	}
 	lines, err := loadPOLines(ctx, tx, poID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if priorLines == nil {
 		priorLines = lines
 	}
 	var created time.Time
 	if err := tx.QueryRow(ctx, `SELECT created_at FROM purchase_orders WHERE id::text = $1`, poID).Scan(&created); err != nil {
-		return err
+		return nil, err
 	}
 	in := contractCheck{poID: poID, contractID: contractID, currency: currencyOrBase(newCurrency), total: newTotal, lines: lines, on: created, actor: actor}
 	if !revived {
 		in.prior = &priorOrder{total: money(curTotal), currency: currencyOrBase(curCurrency), lines: priorLines}
 	}
-	_, err = p.checkContractLimits(ctx, tx, in)
-	return err
+	return p.checkContractLimits(ctx, tx, in)
 }
 
 type awardOptionsKey struct{}
@@ -451,4 +421,53 @@ func (p *Procurement) awardContractRules(ctx context.Context, tx pgx.Tx, poID, v
 		}
 	}
 	return p.contractRulesOnNewOrder(ctx, tx, poID, cid, currency, total, lines, on, actor)
+}
+
+// liveOrdersBase adds up, in base currency, the live orders whose column
+// (contract_id or requisition_id) is id, leaving out excludeID. Cancelled and
+// rejected orders do not count. An order is converted at the rate frozen on it,
+// or today's when it was never stamped.
+func (p *Procurement) liveOrdersBase(ctx context.Context, tx pgx.Tx, column, id, excludeID string) (decimal.Decimal, error) {
+	if column != "contract_id" && column != "requisition_id" {
+		return decimal.Zero, fmt.Errorf("liveOrdersBase: unsupported column %q", column)
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT total, COALESCE(currency, ''), COALESCE(fx_rate_to_base, 1), fx_rate_stamped_at IS NOT NULL
+		FROM purchase_orders
+		WHERE `+column+`::text = $1 AND id::text <> $2 AND lower(status) NOT IN ('rejected', 'cancelled', 'canceled')`,
+		id, excludeID)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	type held struct {
+		total, rate decimal.Decimal
+		cur         string
+		stamped     bool
+	}
+	var orders []held
+	for rows.Next() {
+		var h held
+		if err := rows.Scan(&h.total, &h.cur, &h.rate, &h.stamped); err != nil {
+			rows.Close()
+			return decimal.Zero, err
+		}
+		orders = append(orders, h)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return decimal.Zero, err
+	}
+	sum := decimal.Zero
+	for _, h := range orders {
+		if h.stamped && h.rate.IsPositive() {
+			sum = sum.Add(toBaseAmount(h.total, h.rate))
+			continue
+		}
+		b, err := p.baseOf(ctx, tx, h.total, h.cur)
+		if err != nil {
+			return decimal.Zero, err
+		}
+		sum = sum.Add(b)
+	}
+	return sum, nil
 }

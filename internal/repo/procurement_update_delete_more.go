@@ -326,6 +326,15 @@ func (p *Procurement) UpdateRfq(
 	if err != nil {
 		return nil, err
 	}
+	if dueDate != nil {
+		var next *time.Time
+		if *dueDate != nil {
+			next = *dueDate
+		}
+		if err := p.rfqDueChange(ctx, tx, st, next, auditUser); err != nil {
+			return nil, err
+		}
+	}
 	if requisitionID != nil && strings.TrimSpace(*requisitionID) != deref(st.requisitionID) {
 		if err := assertRfqRequisition(ctx, tx, *requisitionID); err != nil {
 			return nil, err
@@ -961,15 +970,15 @@ func (p *Procurement) UpdatePurchaseOrder(
 	// Load current vendor id (to adjust open_pos if vendor changes), the creator
 	// (segregation-of-duties), and the firm-encumbrance state (to keep committed
 	// in sync on edit/reject). Lock the PO row to serialize with GRN-posting.
-	var curVendor, createdBy, curStatus, poBudgetID, curCurrency, curTerms, curContract string
+	var curVendor, createdBy, curStatus, poBudgetID, curCurrency, curTerms, curContract, curReq string
 	var curTotal, spentRecognized float64
 	var budgetCommitted bool
 	if err := tx.QueryRow(ctx, `
 		SELECT vendor_id, COALESCE(created_by, ''), status, COALESCE(budget_id::text, ''), total, spent_recognized, budget_committed,
-		       COALESCE(currency, ''), COALESCE(payment_terms, ''), COALESCE(contract_id::text, '')
+		       COALESCE(currency, ''), COALESCE(payment_terms, ''), COALESCE(contract_id::text, ''), COALESCE(requisition_id::text, '')
 		FROM purchase_orders WHERE id = $1 FOR UPDATE`, id,
 	).Scan(&curVendor, &createdBy, &curStatus, &poBudgetID, &curTotal, &spentRecognized, &budgetCommitted,
-		&curCurrency, &curTerms, &curContract); err != nil {
+		&curCurrency, &curTerms, &curContract, &curReq); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
@@ -1096,6 +1105,11 @@ func (p *Procurement) UpdatePurchaseOrder(
 		}
 	}
 
+	if s, ok := reqArg.(string); ok && s != "" && !strings.EqualFold(s, curReq) {
+		if err := lockRequisition(ctx, tx, s); err != nil { // before the foreign key takes its share lock
+			return nil, err
+		}
+	}
 	ct, err := tx.Exec(ctx, `
 		UPDATE purchase_orders SET
 			vendor_id = COALESCE($2, vendor_id),
@@ -1125,11 +1139,20 @@ func (p *Procurement) UpdatePurchaseOrder(
 		return nil, err
 	}
 	// An order on a contract is held to its limits for what the edit adds.
+	var editWarnings []string
 	if curContract != "" {
-		if err := p.checkContractOnEdit(ctx, tx, id, curContract, curLower, nextStatus, change, curTotal, newTotal, curCurrency, newCurrency, priorLines, auditUser); err != nil {
+		w, err := p.checkContractOnEdit(ctx, tx, id, curContract, curLower, nextStatus, change, curTotal, newTotal, curCurrency, newCurrency, priorLines, auditUser)
+		if err != nil {
 			return nil, err
 		}
+		editWarnings = append(editWarnings, w...)
 	}
+
+	w, err := p.checkRequisitionOnEdit(ctx, tx, id, curReq, reqArg, curLower, nextStatus, curTotal, newTotal, curCurrency, newCurrency, auditUser)
+	if err != nil {
+		return nil, err
+	}
+	editWarnings = append(editWarnings, w...)
 
 	// Adjust vendor open_pos if vendor changed — and refuse moving an order
 	// to a supplier procurement has suspended for quality.
@@ -1260,6 +1283,7 @@ func (p *Procurement) UpdatePurchaseOrder(
 		return nil, err
 	}
 	out.Items = items
+	out.Warnings = editWarnings
 	{
 		one := []models.Po{out}
 		if err := enrichPOs(ctx, tx, one); err != nil {
