@@ -317,3 +317,96 @@ func TestNoBidQuoteLines(t *testing.T) {
 		}
 	}
 }
+
+// A supplier sees an order from its approval on, and no unsettled changes to it.
+func TestPortalShowsOnlyIssuedOrders(t *testing.T) {
+	p, ctx := testProcurement(t)
+	newVendor := func() string {
+		v, err := p.CreateVendor(ctx, "Supplier "+uuid.NewString(), "", "Supplies", "", "", "", "UG", "", 0, "Active", "t")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.ID
+	}
+	first, second := newVendor(), newVendor()
+	item, err := p.CreateItem(ctx, "SKU-"+uuid.NewString(), "Jute bag", "Packaging", "pc", 0, 0, 0, "UGX", "", nil, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget, err := p.CreateBudget(ctx, "PV-"+uuid.NewString(), "FYTEST", 10_000_000, uniqueDept(), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := func(qty float64) []models.PoLine { return []models.PoLine{{ItemID: item.ID, Qty: qty, Price: 5}} }
+	seen := func(step, vendorID, status string) PortalPO {
+		t.Helper()
+		pos, err := p.ListPortalPOs(ctx, vendorID, PortalPage{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status == "" {
+			if len(pos) != 0 {
+				t.Fatalf("%s: supplier sees %+v", step, pos)
+			}
+			return PortalPO{}
+		}
+		if len(pos) != 1 || pos[0].Status != status {
+			t.Fatalf("%s: want one order %q, got %+v", step, status, pos)
+		}
+		return pos[0]
+	}
+	approve := func(id string) {
+		t.Helper()
+		if _, _, err := p.ApprovePurchaseOrder(ctx, id, "boss-"+uuid.NewString(), func(string) bool { return true }, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	po, err := p.CreatePurchaseOrder(ctx, first, "Bags", "UGX", budget.ID, "", nil, lines(10), "buyer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if po.Status != "Pending Approval" {
+		t.Fatalf("status = %s", po.Status)
+	}
+	seen("waiting for approval", first, "")
+	approve(po.ID)
+	if o := seen("approved", first, "Approved"); o.Total != 50 || len(o.Lines) != 1 {
+		t.Fatalf("approved order = %+v", o)
+	}
+
+	more := lines(20)
+	if _, err := p.UpdatePurchaseOrder(ctx, po.ID, nil, nil, nil, nil, nil, nil, &more, nil, "buyer"); err != nil {
+		t.Fatal(err)
+	}
+	if o := seen("sent back for approval", first, PortalBeingChanged); o.Total != 0 || o.Title != "" || len(o.Lines) != 0 || o.DocNo == "" {
+		t.Fatalf("a change being approved gave away %+v", o)
+	}
+	approve(po.ID)
+	if o := seen("approved again", first, "Approved"); o.Total != 100 {
+		t.Fatalf("total = %v", o.Total)
+	}
+
+	// Moved to another supplier: neither sees it until that is approved.
+	if _, err := p.UpdatePurchaseOrder(ctx, po.ID, &second, nil, nil, nil, nil, nil, nil, nil, "buyer"); err != nil {
+		t.Fatal(err)
+	}
+	seen("moved, old supplier", first, "")
+	seen("moved, new supplier, not approved", second, "")
+	approve(po.ID)
+	seen("moved and approved", second, "Approved")
+
+	cancelled := "Cancelled"
+	if _, err := p.UpdatePurchaseOrder(ctx, po.ID, nil, nil, nil, &cancelled, nil, nil, nil, nil, "buyer"); err != nil {
+		t.Fatal(err)
+	}
+	seen("cancelled after it was issued", second, "Cancelled")
+	never, err := p.CreatePurchaseOrder(ctx, first, "Never sent", "UGX", budget.ID, "", nil, lines(1), "buyer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.UpdatePurchaseOrder(ctx, never.ID, nil, nil, nil, &cancelled, nil, nil, nil, nil, "buyer"); err != nil {
+		t.Fatal(err)
+	}
+	seen("cancelled before it was issued", first, "")
+}

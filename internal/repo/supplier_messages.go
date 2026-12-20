@@ -235,6 +235,10 @@ func (p *Procurement) queueOrderMessage(ctx context.Context, tx pgx.Tx, poID, ty
 // (UpdatePurchaseOrder) and approved again is "changed", so the supplier hears
 // about the new terms once they are final, not while they are still being signed.
 func (p *Procurement) queueOrderApproved(ctx context.Context, tx pgx.Tx, poID, by string) error {
+	// From here the order is the supplier's to see (migration 068).
+	if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET issued_vendor_id = vendor_id WHERE id::text = $1`, poID); err != nil {
+		return err
+	}
 	var times int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM audit_entries WHERE target = $1 AND action = 'update' AND detail LIKE '%sent back for approval%'`, poID).Scan(&times); err != nil {
 		return err

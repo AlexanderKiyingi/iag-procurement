@@ -41,11 +41,21 @@ const (
 // (part received or more) the answer is moot.
 var poAckable = map[string]bool{"approved": true, "ordered": true, "sent": true, "issued": true}
 
+// poIssued: poIssuedSQL for Go.
+var poIssued = map[string]bool{"approved": true, "ordered": true, "sent": true, "issued": true, "partially received": true, "received": true, "closed": true}
+
 // poShippable: an order a supplier can ship against.
 var poShippable = map[string]bool{"approved": true, "ordered": true, "sent": true, "issued": true, "partially received": true}
 
 // poInvoiceable: an order a supplier can bill against.
 var poInvoiceable = map[string]bool{"approved": true, "ordered": true, "sent": true, "issued": true, "partially received": true, "received": true}
+
+// PortalBeingChanged is the status a supplier sees on an order it was issued
+// and which is being approved again: what will change is not settled yet.
+const PortalBeingChanged = "Being changed"
+
+// poIssuedSQL: statuses an order only has once it is approved.
+const poIssuedSQL = `('approved', 'ordered', 'sent', 'issued', 'partially received', 'received', 'closed')`
 
 type portalPO struct {
 	status, ackStatus, currency string
@@ -676,11 +686,15 @@ type PortalPOLine struct {
 // returns one more row than asked for so the caller can say hasMore.
 func (p *Procurement) ListPortalPOs(ctx context.Context, vendorID string, pg PortalPage) ([]PortalPO, error) {
 	pg = pg.norm()
+	// Only orders issued to this supplier: never a draft, nor one waiting for
+	// its first approval. A changed order says so and nothing more until it is
+	// approved again.
 	rows, err := p.pool.Query(ctx, `
 		SELECT po.id::text, COALESCE(po.doc_no, ''), po.title, po.total, po.currency, po.status, po.payment_status,
 		       COALESCE(po.created_at::text, ''), COALESCE(po.expected_date::text, ''), po.ack_status, po.ack_note, po.ack_at,
 		       COALESCE((SELECT SUM(i.amount) FROM invoices i WHERE i.po_id = po.id AND lower(i.status) NOT IN `+invoiceClosedSQL+`), 0)
 		FROM purchase_orders po WHERE po.vendor_id::text = $1
+		  AND (lower(btrim(po.status)) IN `+poIssuedSQL+` OR po.issued_vendor_id = po.vendor_id)
 		ORDER BY po.created_at DESC, po.id LIMIT $2 OFFSET $3`, strings.TrimSpace(vendorID), pg.Limit+1, pg.Offset)
 	if err != nil {
 		return nil, err
@@ -700,6 +714,12 @@ func (p *Procurement) ListPortalPOs(ctx context.Context, vendorID string, pg Por
 			o.AckAt = ackAt.UTC().Format(time.RFC3339)
 		}
 		o.Lines = []PortalPOLine{}
+		if st := strings.ToLower(strings.TrimSpace(o.Status)); !poIssued[st] && st != "cancelled" {
+			o = PortalPO{ID: o.ID, DocNo: o.DocNo, Currency: o.Currency, Status: PortalBeingChanged, PaymentStatus: o.PaymentStatus,
+				CreatedAt: o.CreatedAt, AckStatus: o.AckStatus, AckNote: o.AckNote, AckAt: o.AckAt, Invoiced: o.Invoiced, Lines: o.Lines}
+			out = append(out, o)
+			continue
+		}
 		idx[o.ID] = len(out)
 		ids = append(ids, o.ID)
 		out = append(out, o)
