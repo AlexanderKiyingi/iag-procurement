@@ -951,7 +951,10 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 	}
 
 	createdDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	status := p.poInitialStatus(total)
+	status, err := p.poInitialStatus(ctx, tx, total, win.Currency)
+	if err != nil {
+		return nil, err
+	}
 	title := strings.TrimSpace(st.title)
 	if title == "" {
 		title = "Awarded from " + rfqID

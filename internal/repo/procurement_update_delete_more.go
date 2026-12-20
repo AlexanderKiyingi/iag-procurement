@@ -940,13 +940,15 @@ func (p *Procurement) UpdatePurchaseOrder(
 	// Load current vendor id (to adjust open_pos if vendor changes), the creator
 	// (segregation-of-duties), and the firm-encumbrance state (to keep committed
 	// in sync on edit/reject). Lock the PO row to serialize with GRN-posting.
-	var curVendor, createdBy, curStatus, poBudgetID string
+	var curVendor, createdBy, curStatus, poBudgetID, curCurrency, curTerms string
 	var curTotal, spentRecognized float64
 	var budgetCommitted bool
 	if err := tx.QueryRow(ctx, `
-		SELECT vendor_id, COALESCE(created_by, ''), status, COALESCE(budget_id::text, ''), total, spent_recognized, budget_committed
+		SELECT vendor_id, COALESCE(created_by, ''), status, COALESCE(budget_id::text, ''), total, spent_recognized, budget_committed,
+		       COALESCE(currency, ''), COALESCE(payment_terms, '')
 		FROM purchase_orders WHERE id = $1 FOR UPDATE`, id,
-	).Scan(&curVendor, &createdBy, &curStatus, &poBudgetID, &curTotal, &spentRecognized, &budgetCommitted); err != nil {
+	).Scan(&curVendor, &createdBy, &curStatus, &poBudgetID, &curTotal, &spentRecognized, &budgetCommitted,
+		&curCurrency, &curTerms); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
@@ -987,9 +989,50 @@ func (p *Procurement) UpdatePurchaseOrder(
 		return nil, fmt.Errorf("%w: purchase order has receipts and cannot be cancelled", ErrConflict)
 	}
 
+	// What the approvers signed for: supplier, currency, budget, lines and
+	// payment terms. A PATCH usually re-sends every field, so each is compared
+	// with the stored value; only a real difference counts.
+	change := poChange{}
+	newVendor := curVendor
+	if vendorID != nil {
+		v := strings.TrimSpace(*vendorID)
+		newVendor, vendorID = v, &v
+		change.vendor = !strings.EqualFold(v, curVendor)
+	}
+	newCurrency := curCurrency
+	if currency != nil {
+		if strings.TrimSpace(*currency) == "" {
+			currency = nil // blank = leave alone
+		} else {
+			c := currencyOrBase(*currency)
+			newCurrency, currency = c, &c
+			change.currency = c != currencyOrBase(curCurrency)
+		}
+	}
+	newBudget := poBudgetID
+	if budgetID != nil {
+		b := strings.TrimSpace(*budgetID)
+		newBudget, budgetID = b, &b
+		change.budget = !strings.EqualFold(b, poBudgetID)
+	}
+	if t := firstTerms(paymentTerms); t.Terms != nil {
+		// Recording terms an order never had is filling in a blank; replacing
+		// agreed terms is a change the approvers have not seen.
+		change.newTerms = strings.TrimSpace(*t.Terms)
+		change.terms = strings.TrimSpace(curTerms) != "" && change.newTerms != strings.TrimSpace(curTerms)
+	}
+	if anyReceived && (change.vendor || change.currency || change.budget) {
+		return nil, fmt.Errorf("%w: purchase order has receipts; its supplier, currency and budget can no longer be changed", ErrConflict)
+	}
+
 	// If lines are provided, replace and recompute total.
 	var totalPtr *float64
 	if lines != nil {
+		cur, err := loadPOLines(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		change.lines = !samePOLines(cur, *lines)
 		var total float64
 		for _, ln := range *lines {
 			if ln.Qty <= 0 || ln.Price < 0 || strings.TrimSpace(ln.ItemID) == "" {
@@ -1003,9 +1046,31 @@ func (p *Procurement) UpdatePurchaseOrder(
 		}
 	}
 
-	newVendor := curVendor
-	if vendorID != nil {
-		newVendor = strings.TrimSpace(*vendorID)
+	nextStatus, newTotal := curLower, curTotal
+	if status != nil {
+		nextStatus = strings.ToLower(strings.TrimSpace(*status))
+	}
+	if totalPtr != nil {
+		newTotal = *totalPtr
+	}
+	change.total = floatChanged(totalPtr, curTotal)
+	detail, err := change.describe(ctx, tx, curVendor, newVendor, curCurrency, newCurrency, poBudgetID, newBudget, curTerms, curTotal, newTotal)
+	if err != nil {
+		return nil, err
+	}
+
+	// A new currency or budget moves the whole commitment: give the old
+	// envelope back exactly what was booked (at the frozen rate, so before the
+	// row changes), then book afresh below. Nothing is received yet here.
+	moved := change.currency || change.budget
+	if moved && budgetCommitted {
+		if err := p.releasePOEncumbrance(ctx, tx, id, poBudgetID, money(curTotal), money(spentRecognized)); err != nil {
+			return nil, err
+		}
+		budgetCommitted = false
+		if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET budget_committed = FALSE WHERE id = $1`, id); err != nil {
+			return nil, err
+		}
 	}
 
 	ct, err := tx.Exec(ctx, `
@@ -1027,13 +1092,23 @@ func (p *Procurement) UpdatePurchaseOrder(
 	if ct.RowsAffected() == 0 {
 		return nil, ErrNotFound
 	}
+	if change.currency {
+		// The frozen rate belonged to the old currency.
+		if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET fx_rate_to_base = 1, fx_rate_stamped_at = NULL WHERE id = $1`, id); err != nil {
+			return nil, err
+		}
+	}
 	if err := applyPOPaymentTerms(ctx, tx, id, firstTerms(paymentTerms)); err != nil {
 		return nil, err
 	}
 
 	// Adjust vendor open_pos if vendor changed — and refuse moving an order
 	// to a supplier procurement has suspended for quality.
-	if newVendor != curVendor {
+	if change.vendor {
+		// The old supplier's answer to the order is not the new one's.
+		if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET ack_status = '', ack_note = '', ack_at = NULL, ack_by = '' WHERE id = $1`, id); err != nil {
+			return nil, err
+		}
 		if suspended, err := supplierSuspended(ctx, tx, newVendor); err != nil {
 			return nil, err
 		} else if suspended {
@@ -1047,46 +1122,37 @@ func (p *Procurement) UpdatePurchaseOrder(
 		}
 	}
 
-	// A changed total sends an approved (or part-signed) PO back for approval
-	// with its signatures cleared; so does a resubmission.
-	if (totalPtr != nil && floatChanged(totalPtr, curTotal)) || (status != nil && *status == "Pending Approval") {
+	// A change to anything the approvers signed for sends an approved (or
+	// part-signed) PO back for approval with its signatures cleared; so does a
+	// resubmission.
+	if change.material() || nextStatus == "pending approval" && status != nil {
 		if err := voidPOSignatures(ctx, tx, id); err != nil {
 			return nil, err
 		}
-		if curLower == "approved" && (status == nil || *status != "Cancelled") {
+		if curLower == "approved" && nextStatus != "cancelled" {
 			if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET status = 'Pending Approval' WHERE id = $1`, id); err != nil {
 				return nil, err
 			}
+			detail += "; sent back for approval"
 		}
 	}
-	// A rejected/released PO resubmitted for approval books its encumbrance again.
-	if status != nil && *status == "Pending Approval" && !budgetCommitted {
-		newTotal := curTotal
-		if totalPtr != nil {
-			newTotal = *totalPtr
-		}
-		budgetForPO := poBudgetID
-		if budgetID != nil {
-			budgetForPO = strings.TrimSpace(*budgetID)
-		}
-		if err := p.applyPOEncumbrance(ctx, tx, id, budgetForPO, "", money(newTotal)); err != nil {
+	// Book the commitment afresh on the new currency or budget, or again when a
+	// rejected/released PO is resubmitted. A rejected or cancelled PO holds none.
+	live := nextStatus != "rejected" && nextStatus != "cancelled"
+	resubmitted := status != nil && nextStatus == "pending approval"
+	if live && !budgetCommitted && (moved || resubmitted) {
+		if err := p.applyPOEncumbrance(ctx, tx, id, newBudget, "", money(newTotal)); err != nil {
 			return nil, err
 		}
-		budgetCommitted = false // the sync below must not move it again
-		poBudgetID = ""
+		poBudgetID = "" // the sync below must not move it again
 	}
 
 	// Keep the firm encumbrance (stage 2) in sync with status/total edits.
-	// Operates on the PO's original budget; changing budget_id does not move an
-	// existing encumbrance (unsupported edge — re-budget via reject + re-raise).
+	// A changed budget or currency was rebooked above.
 	if budgetCommitted && strings.TrimSpace(poBudgetID) != "" {
 		newStatus := curStatus
 		if status != nil {
 			newStatus = strings.TrimSpace(*status)
-		}
-		newTotal := curTotal
-		if totalPtr != nil {
-			newTotal = *totalPtr
 		}
 		ls := strings.ToLower(newStatus)
 		switch {
@@ -1138,7 +1204,7 @@ func (p *Procurement) UpdatePurchaseOrder(
 		auditUser = "unknown"
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO audit_entries (username, action, target, detail) VALUES ($1,$2,$3,$4)`,
-		auditUser, "update", id, "purchase order updated",
+		auditUser, "update", id, detail,
 	); err != nil {
 		return nil, err
 	}
