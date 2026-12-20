@@ -393,8 +393,8 @@ func (p *Procurement) assertPOReceivable(ctx context.Context, tx pgx.Tx, poID st
 //
 //   - GRN becomes "Posted" (not yet recognized): recognize amt = min(received
 //     value, PO open), where received value = sum(qty*unit_price) over grn_lines
-//     (or the full PO remaining when the GRN has no lines, preserving legacy
-//     behavior). committed -= amt; spent += amt; po.spent_recognized += amt;
+//     (or the full PO remaining when the GRN had no lines: it then receives everything
+//     still open). committed -= amt; spent += amt; po.spent_recognized += amt;
 //     store the amount on the GRN for later reversal.
 //   - GRN leaves "Posted" while previously recognized (un-post/delete): reverse
 //     the stored recognized_amount exactly.
@@ -406,11 +406,11 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 	}
 	posted := grnPosted(g.Status)
 
-	var alreadyRecognized bool
+	var alreadyRecognized, qtyApplied bool
 	var recognizedAmount decimal.Decimal
 	if err := tx.QueryRow(ctx, `
-		SELECT budget_recognized, recognized_amount FROM grns WHERE id = $1 FOR UPDATE`, g.ID,
-	).Scan(&alreadyRecognized, &recognizedAmount); err != nil {
+		SELECT budget_recognized, recognized_amount, received_qty_applied FROM grns WHERE id = $1 FOR UPDATE`, g.ID,
+	).Scan(&alreadyRecognized, &recognizedAmount, &qtyApplied); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -439,20 +439,26 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 		if err != nil {
 			return err
 		}
-		open := total.Sub(spentRecognized)
-		if !open.IsPositive() {
-			// Fully recognized already; mark this GRN so it isn't re-evaluated.
-			_, err := tx.Exec(ctx, `UPDATE grns SET budget_recognized = TRUE, recognized_amount = 0 WHERE id = $1`, g.ID)
+		// Checked again here, under the PO lock: a receipt drafted while the
+		// order was approved may be posted after it was reopened or cancelled.
+		if err := p.assertPOReceivable(ctx, tx, poID); err != nil {
 			return err
 		}
-		var receivedValue decimal.Decimal
-		if err := tx.QueryRow(ctx, `
-			SELECT COALESCE(SUM(qty * unit_price), 0)::numeric FROM grn_lines WHERE grn_id = $1`, g.ID,
-		).Scan(&receivedValue); err != nil {
+		if err := assertGrnSupplier(ctx, tx, poID, g.VendorID); err != nil {
 			return err
 		}
-		if !receivedValue.IsPositive() {
-			receivedValue = open // no lines: recognize the full remaining (legacy behavior)
+		wholeOrder, err := p.settleGrnLines(ctx, tx, g.ID, poID, true)
+		if err != nil {
+			return err
+		}
+		open := decimal.Max(total.Sub(spentRecognized), decimal.Zero)
+		receivedValue := open
+		if !wholeOrder {
+			if err := tx.QueryRow(ctx, `
+				SELECT COALESCE(SUM(qty * unit_price), 0)::numeric FROM grn_lines WHERE grn_id = $1`, g.ID,
+			).Scan(&receivedValue); err != nil {
+				return err
+			}
 		}
 		amt := decimal.Min(receivedValue, open)
 		if strings.TrimSpace(budgetID) != "" && amt.IsPositive() {
@@ -481,7 +487,7 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 		if err := p.recomputePOReceiptStatus(ctx, tx, poID); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE grns SET budget_recognized = TRUE, recognized_amount = $2 WHERE id = $1`, g.ID, amt)
+		_, err = tx.Exec(ctx, `UPDATE grns SET budget_recognized = TRUE, recognized_amount = $2, received_qty_applied = TRUE WHERE id = $1`, g.ID, amt)
 		return err
 
 	case !posted && alreadyRecognized:
@@ -514,6 +520,8 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 					return err
 				}
 			}
+		}
+		if poID != "" && qtyApplied {
 			if err := p.applyReceivedQty(ctx, tx, g.ID, poID, -1); err != nil {
 				return err
 			}
@@ -521,7 +529,7 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `UPDATE grns SET budget_recognized = FALSE, recognized_amount = 0 WHERE id = $1`, g.ID)
+		_, err := tx.Exec(ctx, `UPDATE grns SET budget_recognized = FALSE, recognized_amount = 0, received_qty_applied = FALSE WHERE id = $1`, g.ID)
 		return err
 	}
 	return nil
@@ -529,7 +537,8 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 
 // applyReceivedQty adds (sign=+1) or reverses (sign=-1) a GRN's received line
 // quantities onto the matching PO lines, so a PO carries a running received_qty
-// per line. Matched by item_id; GRN lines for items not on the PO are ignored.
+// per line. A posted line names its PO line; only lines received before
+// migration 057 fall back to the item, which is how they were added.
 // received_qty is floored at 0 on reversal.
 func (p *Procurement) applyReceivedQty(ctx context.Context, tx pgx.Tx, grnID, poID string, sign int) error {
 	if strings.TrimSpace(poID) == "" {
@@ -538,8 +547,14 @@ func (p *Procurement) applyReceivedQty(ctx context.Context, tx pgx.Tx, grnID, po
 	_, err := tx.Exec(ctx, `
 		UPDATE po_lines pl
 		SET received_qty = GREATEST(pl.received_qty + ($3 * gl.qty), 0)
-		FROM (SELECT item_id, SUM(qty) AS qty FROM grn_lines WHERE grn_id = $1 GROUP BY item_id) gl
-		WHERE pl.po_id = $2 AND pl.item_id = gl.item_id`,
+		FROM (
+			SELECT pl2.id, SUM(g.qty) AS qty
+			FROM grn_lines g
+			JOIN po_lines pl2 ON pl2.po_id = $2
+			                 AND (pl2.id = g.po_line_id OR (g.po_line_id IS NULL AND pl2.item_id = g.item_id))
+			WHERE g.grn_id = $1 GROUP BY pl2.id
+		) gl
+		WHERE pl.id = gl.id`,
 		grnID, poID, sign)
 	return err
 }
@@ -602,7 +617,7 @@ func (p *Procurement) enqueueGrnPosted(ctx context.Context, tx pgx.Tx, g *models
 		var out []events.GrnPostedLine
 		for rows.Next() {
 			var l events.GrnPostedLine
-			if err := rows.Scan(&l.FinanceItemID, &l.SKU, &l.Qty, &l.UOM, &l.UnitPrice); err != nil {
+			if err := rows.Scan(&l.FinanceItemID, &l.SKU, &l.Qty, &l.UOM, &l.UnitPrice, &l.PoLineID); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -613,7 +628,7 @@ func (p *Procurement) enqueueGrnPosted(ctx context.Context, tx pgx.Tx, g *models
 		return out, err
 	}
 	lines, err := scanLines(`
-		SELECT COALESCE(i.finance_item_id::text, ''), i.sku, gl.qty, i.uom, COALESCE(gl.unit_price, 0)
+		SELECT COALESCE(i.finance_item_id::text, ''), i.sku, gl.qty, i.uom, COALESCE(gl.unit_price, 0), COALESCE(gl.po_line_id, 0)
 		FROM grn_lines gl
 		JOIN items i ON i.id = gl.item_id
 		WHERE gl.grn_id = $1
@@ -625,7 +640,7 @@ func (p *Procurement) enqueueGrnPosted(ctx context.Context, tx pgx.Tx, g *models
 		// Legacy receipt with no lines: it recognises the whole PO remainder, so
 		// the PO lines are the best description of what it received.
 		if lines, err = scanLines(`
-			SELECT COALESCE(i.finance_item_id::text, ''), i.sku, pl.qty, i.uom, COALESCE(pl.unit_price, 0)
+			SELECT COALESCE(i.finance_item_id::text, ''), i.sku, pl.qty, i.uom, COALESCE(pl.unit_price, 0), pl.id
 			FROM po_lines pl
 			JOIN items i ON i.id = pl.item_id
 			WHERE pl.po_id = $1

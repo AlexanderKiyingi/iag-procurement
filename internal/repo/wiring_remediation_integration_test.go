@@ -184,7 +184,7 @@ func TestInvoiceApprovalVarianceGateAgainstTheDatabase(t *testing.T) {
 	// received 100, while the PO total leaves room for the 12% over.
 	vendorID, itemID, _, poID := receivingFixture(t, p, ctx, 200)
 	if _, err := p.CreateGrn(ctx, vendorID, &poID, "receiver", "Posted", nil,
-		[]models.GrnLine{{ItemID: itemID, Qty: 1, UnitPrice: 100}}, false, "", "", "", "tester"); err != nil {
+		[]models.GrnLine{{ItemID: itemID, Qty: 0.5, UnitPrice: 200}}, false, "", "", "", "tester"); err != nil {
 		t.Fatalf("grn: %v", err)
 	}
 

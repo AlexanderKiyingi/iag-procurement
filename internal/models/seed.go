@@ -46,6 +46,9 @@ type Item struct {
 	// (draft, active, retired).
 	FinanceItemID string `json:"financeItemId,omitempty"`
 	FinanceStatus string `json:"financeStatus,omitempty"`
+	// OverReceiptPct is how far over the ordered quantity this item may be
+	// received; null = the company setting. Set with PUT /items/:id/over-receipt.
+	OverReceiptPct *float64 `json:"overReceiptPct,omitempty"`
 	// Attrs is a caller-owned extension bag (migration 030). Procurement stores
 	// it and hands it back; it never reads it. Raw JSON so this service takes no
 	// position on a shape it does not own.
@@ -214,10 +217,15 @@ type RfqQuoteLine struct {
 }
 
 type PoLine struct {
+	// ID names the line, for a receipt to say which one it was received on.
+	ID          int     `json:"id,omitempty"`
 	ItemID      string  `json:"itemId"`
 	Qty         float64 `json:"qty"`
 	Price       float64 `json:"price"`
 	ReceivedQty float64 `json:"receivedQty"`
+	// MaxQty is the most that may be received on the line in all: Qty plus the
+	// over-receipt percentage. Set on the order list and detail.
+	MaxQty float64 `json:"maxQty,omitempty"`
 }
 
 type Po struct {
@@ -298,6 +306,10 @@ type Grn struct {
 // GrnLine is one received line on a goods receipt; its qty*unitPrice drives
 // proportional budget spend recognition.
 type GrnLine struct {
+	// PoLineID is the order line received (migration 057). Needed only when the
+	// order has the item on more than one open line. Unit price comes from the
+	// order line; UnitPrice is used only on a receipt with no order.
+	PoLineID  *int    `json:"poLineId,omitempty"`
 	ItemID    string  `json:"itemId"`
 	Qty       float64 `json:"qty"`
 	UnitPrice float64 `json:"unitPrice"`

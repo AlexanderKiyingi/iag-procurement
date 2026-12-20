@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 
 	"iag-procurement/backend/internal/models"
 )
@@ -552,25 +553,52 @@ func receiveDeliveryNote(ctx context.Context, tx pgx.Tx, noteID, grnID, vendorID
 	return err
 }
 
-// deliveryNoteGrnLines are a delivery note's lines priced at the order's unit
-// price for the item, for a receipt that takes the note as shipped.
-func deliveryNoteGrnLines(ctx context.Context, tx pgx.Tx, noteID, poID string) ([]models.GrnLine, error) {
+// deliveryNoteGrnLines are a delivery note's lines on the order's lines, for a
+// receipt that takes the note as shipped. A note names items, not order lines:
+// an item ordered on two lines fills the first, then the next. Anything past
+// what is open stays on the last, for the receipt limit to judge.
+func (p *Procurement) deliveryNoteGrnLines(ctx context.Context, tx pgx.Tx, noteID, poID string) ([]models.GrnLine, error) {
+	order, err := p.poReceiptLines(ctx, tx, strings.TrimSpace(poID))
+	if err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `
-		SELECT dl.item_id::text, dl.qty,
-		       COALESCE((SELECT pl.unit_price FROM po_lines pl WHERE pl.po_id::text = $2 AND pl.item_id = dl.item_id ORDER BY pl.id LIMIT 1), 0)
-		FROM delivery_note_lines dl WHERE dl.delivery_note_id::text = $1 ORDER BY dl.line_no`,
-		strings.TrimSpace(noteID), strings.TrimSpace(poID))
+		SELECT item_id::text, qty FROM delivery_note_lines WHERE delivery_note_id::text = $1 ORDER BY line_no`,
+		strings.TrimSpace(noteID))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []models.GrnLine{}
 	for rows.Next() {
-		var l models.GrnLine
-		if err := rows.Scan(&l.ItemID, &l.Qty, &l.UnitPrice); err != nil {
+		var item string
+		var qty decimal.Decimal
+		if err := rows.Scan(&item, &qty); err != nil {
 			return nil, err
 		}
-		out = append(out, l)
+		var on []int
+		for i, o := range order {
+			if o.item == item {
+				on = append(on, i)
+			}
+		}
+		if len(on) == 0 {
+			out = append(out, models.GrnLine{ItemID: item, Qty: qty.InexactFloat64()})
+			continue
+		}
+		for n, i := range on {
+			take := decimal.Min(qty, decimal.Max(order[i].open(), decimal.Zero))
+			if n == len(on)-1 {
+				take = qty
+			}
+			if !take.IsPositive() {
+				continue
+			}
+			id := order[i].id
+			out = append(out, models.GrnLine{PoLineID: &id, ItemID: item, Qty: take.InexactFloat64(), UnitPrice: order[i].price.InexactFloat64()})
+			order[i].received = order[i].received.Add(take)
+			qty = qty.Sub(take)
+		}
 	}
 	return out, rows.Err()
 }

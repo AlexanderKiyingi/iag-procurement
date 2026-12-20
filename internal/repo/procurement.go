@@ -24,6 +24,7 @@ type Procurement struct {
 	// invoiceVariancePct is the PO/invoice difference (percent) tolerated on
 	// approval without a recorded variance resolution.
 	invoiceVariancePct float64
+	overReceiptPct     float64
 
 	// Desk chains are read from requisition_approval_desks and cached: the
 	// matrix is deployment configuration, not per-request data.

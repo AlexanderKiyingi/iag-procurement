@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 
 	"iag-procurement/backend/internal/models"
 )
@@ -85,7 +86,7 @@ func (p *Procurement) ListItems(ctx context.Context, limit, offset int, q string
 	rows, err := p.pool.Query(ctx, `
 		SELECT id, sku, name, category, uom, stock, reorder, last_price, currency,
 		       COALESCE(preferred_vendor_id::text, ''), attrs,
-		       COALESCE(finance_item_id::text, ''), finance_status
+		       COALESCE(finance_item_id::text, ''), finance_status, over_receipt_pct::float8
 		FROM items `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
 		return nil, err
@@ -96,7 +97,7 @@ func (p *Procurement) ListItems(ctx context.Context, limit, offset int, q string
 		var it models.Item
 		if err := rows.Scan(&it.ID, &it.SKU, &it.Name, &it.Category, &it.UOM, &it.Stock, &it.Reorder,
 			&it.LastPrice, &it.Currency, &it.PreferredVendor, &it.Attrs,
-			&it.FinanceItemID, &it.FinanceStatus); err != nil {
+			&it.FinanceItemID, &it.FinanceStatus, &it.OverReceiptPct); err != nil {
 			return nil, err
 		}
 		out = append(out, it)
@@ -183,7 +184,8 @@ func (p *Procurement) ListPurchaseOrders(ctx context.Context, limit, offset int,
 
 	// Attach lines for the page in one query.
 	lineRows, err := p.pool.Query(ctx, `
-		SELECT po_id, item_id, qty, unit_price, received_qty FROM po_lines WHERE po_id = ANY($1) ORDER BY po_id, id`, ids)
+		SELECT pl.po_id, pl.id, pl.item_id, pl.qty, pl.unit_price, pl.received_qty, (`+poLineLimitSQL+`)::float8
+		FROM po_lines pl JOIN items i ON i.id = pl.item_id WHERE pl.po_id = ANY($1) ORDER BY pl.po_id, pl.id`, ids, decimal.NewFromFloat(p.overReceiptPct))
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +194,7 @@ func (p *Procurement) ListPurchaseOrders(ctx context.Context, limit, offset int,
 	for lineRows.Next() {
 		var poID string
 		var ln models.PoLine
-		if err := lineRows.Scan(&poID, &ln.ItemID, &ln.Qty, &ln.Price, &ln.ReceivedQty); err != nil {
+		if err := lineRows.Scan(&poID, &ln.ID, &ln.ItemID, &ln.Qty, &ln.Price, &ln.ReceivedQty, &ln.MaxQty); err != nil {
 			return nil, err
 		}
 		byPO[poID] = append(byPO[poID], ln)
@@ -242,14 +244,15 @@ func (p *Procurement) GetPurchaseOrder(ctx context.Context, id string) (*models.
 	po.Items = []models.PoLine{}
 
 	lineRows, err := p.pool.Query(ctx, `
-		SELECT item_id, qty, unit_price, received_qty FROM po_lines WHERE po_id = $1 ORDER BY id`, id)
+		SELECT pl.id, pl.item_id, pl.qty, pl.unit_price, pl.received_qty, (`+poLineLimitSQL+`)::float8
+		FROM po_lines pl JOIN items i ON i.id = pl.item_id WHERE pl.po_id = $1 ORDER BY pl.id`, id, decimal.NewFromFloat(p.overReceiptPct))
 	if err != nil {
 		return nil, err
 	}
 	defer lineRows.Close()
 	for lineRows.Next() {
 		var ln models.PoLine
-		if err := lineRows.Scan(&ln.ItemID, &ln.Qty, &ln.Price, &ln.ReceivedQty); err != nil {
+		if err := lineRows.Scan(&ln.ID, &ln.ItemID, &ln.Qty, &ln.Price, &ln.ReceivedQty, &ln.MaxQty); err != nil {
 			return nil, err
 		}
 		po.Items = append(po.Items, ln)

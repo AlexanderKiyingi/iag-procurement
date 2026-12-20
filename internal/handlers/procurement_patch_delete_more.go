@@ -27,6 +27,27 @@ type patchItemBody struct {
 	Attrs json.RawMessage `json:"attrs"`
 }
 
+// putItemOverReceipt sets how far over the ordered quantity one item may be
+// received: {"pct": 5}, or {"pct": null} for the company setting.
+func (a *API) putItemOverReceipt(c *gin.Context) {
+	if a.procurement == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
+		return
+	}
+	var body struct {
+		Pct *float64 `json:"pct"`
+	}
+	if err := bindJSONCoerced(c, &body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if mapProcurementErr(c, a.procurement.SetItemOverReceipt(c.Request.Context(), c.Param("id"), body.Pct, authActorEmail(c))) {
+		return
+	}
+	a.InvalidateSeedCache(c.Request.Context())
+	c.Status(http.StatusNoContent)
+}
+
 func (a *API) patchItem(c *gin.Context) {
 	if a.procurement == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})

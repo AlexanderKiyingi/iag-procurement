@@ -88,7 +88,7 @@ func TestBudgetLifecycle(t *testing.T) {
 
 	// 3) Partial receipt of 300 -> committed 300, spent 300.
 	if _, err := p.CreateGrn(ctx, vendor.ID, &po.ID, approver, "Posted", nil,
-		[]models.GrnLine{{ItemID: item.ID, Qty: 1, UnitPrice: 300}}, false, "", "", "", approver); err != nil {
+		[]models.GrnLine{{ItemID: item.ID, Qty: 0.5, UnitPrice: 600}}, false, "", "", "", approver); err != nil {
 		t.Fatalf("grn1: %v", err)
 	}
 	if pre, c, s, _ := readB(); pre != 0 || c != 300 || s != 300 {
@@ -97,7 +97,7 @@ func TestBudgetLifecycle(t *testing.T) {
 
 	// 4) Remainder receipt of 300 -> committed 0, spent 600.
 	if _, err := p.CreateGrn(ctx, vendor.ID, &po.ID, approver, "Posted", nil,
-		[]models.GrnLine{{ItemID: item.ID, Qty: 1, UnitPrice: 300}}, false, "", "", "", approver); err != nil {
+		[]models.GrnLine{{ItemID: item.ID, Qty: 0.5, UnitPrice: 600}}, false, "", "", "", approver); err != nil {
 		t.Fatalf("grn2: %v", err)
 	}
 	if pre, c, s, rem := readB(); pre != 0 || c != 0 || s != 600 || rem != 400 {

@@ -152,6 +152,7 @@ func migrationFiles() []string {
 		"053_cm_contract_copies.sql",
 		"055_fleet_fuel_backfill.sql",
 		"056_items_follow_finance.sql",
+		"057_receipt_lines.sql",
 	}
 }
 

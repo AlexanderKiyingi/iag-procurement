@@ -206,6 +206,9 @@ func BuildGrnPosted(g GrnPosted) (key string, payload []byte, err error) {
 			if l.UnitPrice > 0 {
 				line["unit_price"] = l.UnitPrice
 			}
+			if l.PoLineID > 0 {
+				line["po_line_id"] = l.PoLineID
+			}
 			raw = append(raw, line)
 		}
 		data["lines"] = raw

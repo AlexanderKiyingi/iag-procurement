@@ -292,7 +292,8 @@ func (p *Procurement) CreateRfq(ctx context.Context, in RfqInput, auditUser stri
 
 // CreateGrn inserts a goods receipt note, its received lines, and an audit
 // trail entry. Lines drive proportional budget spend recognition when the GRN
-// is posted; a GRN with no lines recognizes the full PO remainder.
+// is posted; a GRN with no lines receives everything still open on the PO. See
+// settleGrnLines for what is checked against the PO.
 //
 // qualityCritical, qcStatus, warehouse and notes are the receiving-form fields
 // of migration 032. A quality-critical receipt is refused in Posted status
@@ -340,7 +341,7 @@ func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *stri
 
 	if strings.TrimSpace(extra.DeliveryNoteID) != "" && len(lines) == 0 && poID != nil {
 		// Receiving a delivery note as shipped: its lines at the order's prices.
-		if lines, err = deliveryNoteGrnLines(ctx, tx, extra.DeliveryNoteID, *poID); err != nil {
+		if lines, err = p.deliveryNoteGrnLines(ctx, tx, extra.DeliveryNoteID, *poID); err != nil {
 			return nil, err
 		}
 	}
@@ -356,15 +357,8 @@ func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *stri
 	if err != nil {
 		return nil, err
 	}
-	for _, ln := range lines {
-		if strings.TrimSpace(ln.ItemID) == "" || ln.Qty <= 0 || ln.UnitPrice < 0 {
-			return nil, fmt.Errorf("%w: invalid grn line qty/price/itemId", ErrInvalidArgument)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO grn_lines (grn_id, item_id, qty, unit_price) VALUES ($1,$2,$3,$4)`,
-			id, strings.TrimSpace(ln.ItemID), ln.Qty, ln.UnitPrice,
-		); err != nil {
-			return nil, err
-		}
+	if err := insertGrnLines(ctx, tx, id, lines); err != nil {
+		return nil, err
 	}
 	if err := receiveDeliveryNote(ctx, tx, extra.DeliveryNoteID, id, vendorID, poID); err != nil {
 		return nil, err
@@ -392,7 +386,18 @@ func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *stri
 		ReceivedBy: receivedBy, Status: status, Lines: lines,
 		QualityCritical: qualityCritical, QCStatus: qcStatus, Warehouse: warehouse, Notes: notes,
 	}
+	if poID != nil && !grnPosted(status) && status != "Cancelled" && status != "Rejected" {
+		if err := assertGrnSupplier(ctx, tx, *poID, vendorID); err != nil {
+			return nil, err
+		}
+		if _, err := p.settleGrnLines(ctx, tx, id, *poID, false); err != nil {
+			return nil, err
+		}
+	}
 	if err := p.recognizePOSpendOnReceipt(ctx, tx, out); err != nil {
+		return nil, err
+	}
+	if out.Lines, err = loadGrnLines(ctx, tx, id); err != nil {
 		return nil, err
 	}
 	if err := p.enqueueGrnPosted(ctx, tx, out); err != nil {
