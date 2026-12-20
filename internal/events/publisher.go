@@ -114,6 +114,15 @@ type GrnPostedLine struct {
 	PoLineID int `json:"po_line_id,omitempty"`
 }
 
+// GrnPostedService is one accepted service line.
+type GrnPostedService struct {
+	Description  string  `json:"description"`
+	Qty          float64 `json:"qty"`
+	UnitPrice    float64 `json:"unit_price"`
+	PoLineID     int     `json:"po_line_id,omitempty"`
+	WorkOrderNum string  `json:"work_order_num,omitempty"`
+}
+
 // All procurement domain events (requisition approval/rejection, invoice
 // received, GRN posted) are built by the Build* helpers in outbox_bridge.go and
 // enqueued transactionally by the repo, then drained here by DispatchOutbox.

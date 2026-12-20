@@ -139,8 +139,8 @@ func (p *Procurement) SpendInsight(ctx context.Context, from, to time.Time) (*Sp
 		sql  string
 	}{
 		// By line: one order can buy from several categories.
-		{&out.ByCategory, `SELECT COALESCE(NULLIF(trim(i.category), ''), '') AS key, count(DISTINCT live.id), COALESCE(SUM(pl.qty * pl.unit_price * rate), 0)::float8
-			FROM live JOIN po_lines pl ON pl.po_id = live.id JOIN items i ON i.id = pl.item_id GROUP BY 1 ORDER BY 3 DESC, 1`},
+		{&out.ByCategory, `SELECT CASE WHEN pl.item_id IS NULL THEN 'Services' ELSE COALESCE(trim(i.category), '') END AS key, count(DISTINCT live.id), COALESCE(SUM(pl.qty * pl.unit_price * rate), 0)::float8
+			FROM live JOIN po_lines pl ON pl.po_id = live.id LEFT JOIN items i ON i.id = pl.item_id GROUP BY 1 ORDER BY 3 DESC, 1`},
 		{&out.BySupplier, `SELECT COALESCE(max(v.name), '') AS key, count(*), COALESCE(SUM(total * rate), 0)::float8
 			FROM live LEFT JOIN vendors v ON v.id = live.vendor_id GROUP BY live.vendor_id ORDER BY 3 DESC, 1`},
 		{&out.ByDepartment, `SELECT dept, count(*), COALESCE(SUM(total * rate), 0)::float8 FROM live GROUP BY 1 ORDER BY 3 DESC, 1`},

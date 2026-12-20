@@ -151,6 +151,9 @@ type GrnPosted struct {
 	// Quantity is the total received quantity on this GRN, as a decimal string.
 	Quantity string
 	Lines    []GrnPostedLine
+	// Services are the accepted service lines. They are in the amount and the
+	// quantity but never in Lines, which warehouse takes into stock.
+	Services []GrnPostedService
 }
 
 // BuildGrnPosted constructs the CloudEvents envelope for a posted goods receipt
@@ -212,6 +215,9 @@ func BuildGrnPosted(g GrnPosted) (key string, payload []byte, err error) {
 			raw = append(raw, line)
 		}
 		data["lines"] = raw
+	}
+	if len(g.Services) > 0 {
+		data["services"] = g.Services
 	}
 	evt := platformEvent{
 		ID:          uuid.NewString(),

@@ -241,6 +241,7 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.POST("/grns", middleware.RequirePermission(rbac.AddGrn), a.postGrn)
 			mut.PATCH("/grns/:id", middleware.RequirePermission(rbac.ChangeGrn), a.patchGrn)
 			mut.DELETE("/grns/:id", middleware.RequirePermission(rbac.DeleteGrn), a.deleteGrn)
+			mut.POST("/grns/:id/accept", a.acceptGrnService)
 			mut.POST("/invoices", middleware.RequirePermission(rbac.AddInvoice), a.postInvoice)
 			mut.PATCH("/invoices/:id", middleware.RequirePermission(rbac.ChangeInvoice), a.patchInvoice)
 			mut.POST("/invoices/:id/approve", middleware.RequirePermission(rbac.ApproveInvoice), a.approveInvoice)

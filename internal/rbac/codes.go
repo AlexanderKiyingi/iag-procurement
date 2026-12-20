@@ -50,14 +50,17 @@ const (
 	// 045): objectives, weekly activities, budget work lines, procurement plan
 	// items and quarterly caps. Which allocations a holder may see or edit is
 	// further scoped by department inside the handlers.
-	ViewPlans     = "procurement.view_plans"
-	ChangePlans   = "procurement.change_plans"
-	AddRfq        = "procurement.add_rfq"
-	ChangeRfq     = "procurement.change_rfq"
-	DeleteRfq     = "procurement.delete_rfq"
-	AddGrn        = "procurement.add_grn"
-	ChangeGrn     = "procurement.change_grn"
-	DeleteGrn     = "procurement.delete_grn"
+	ViewPlans   = "procurement.view_plans"
+	ChangePlans = "procurement.change_plans"
+	AddRfq      = "procurement.add_rfq"
+	ChangeRfq   = "procurement.change_rfq"
+	DeleteRfq   = "procurement.delete_rfq"
+	AddGrn      = "procurement.add_grn"
+	ChangeGrn   = "procurement.change_grn"
+	DeleteGrn   = "procurement.delete_grn"
+	// AcceptService signs off work for any department. The requester and the
+	// department head need no permission for their own.
+	AcceptService = "procurement.accept_service"
 	AddInvoice    = "procurement.add_invoice"
 	ChangeInvoice = "procurement.change_invoice"
 	DeleteInvoice = "procurement.delete_invoice"

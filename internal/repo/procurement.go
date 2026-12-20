@@ -185,10 +185,12 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 	}
 	currency = currencyOrBase(currency) // blank = platform base (was USD)
 	var total float64
-	for _, ln := range lines {
-		if ln.Qty <= 0 || ln.Price < 0 {
-			return nil, fmt.Errorf("invalid line qty/price")
+	lines = append([]models.PoLine(nil), lines...)
+	for i := range lines {
+		if err := checkPOLine(&lines[i]); err != nil {
+			return nil, err
 		}
+		ln := lines[i]
 		total += ln.Qty * ln.Price
 	}
 
@@ -242,10 +244,7 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 	}
 
 	for _, ln := range lines {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO po_lines (po_id, item_id, qty, unit_price) VALUES ($1,$2,$3,$4)`,
-			id, ln.ItemID, ln.Qty, ln.Price,
-		); err != nil {
+		if err := insertPOLine(ctx, tx, id, ln); err != nil {
 			return nil, err
 		}
 	}

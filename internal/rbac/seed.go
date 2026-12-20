@@ -52,6 +52,7 @@ var bootstrapPermissions = []permDef{
 	{AddGrn, "Can add GRN", "Record goods receipts"},
 	{ChangeGrn, "Can change GRN", "Update goods receipts"},
 	{DeleteGrn, "Can delete GRN", "Delete goods receipts"},
+	{AcceptService, "Can accept services", "Sign off completed services for any department"},
 	{AddInvoice, "Can add invoice", "Capture vendor invoices"},
 	{ChangeInvoice, "Can change invoice", "Update vendor invoices"},
 	{ApproveInvoice, "Can approve invoice", "Approve matched invoices for payment"},

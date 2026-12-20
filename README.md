@@ -56,6 +56,10 @@ Requires `platform_user_id` on the vendor row (set during supplier invite/onboar
 - **Receipts are checked against the order.** Posting a goods receipt refuses items that are not on the order, another supplier, and quantities over what is still open plus `OVER_RECEIPT_TOLERANCE_PCT` (default 0). An item can carry its own percentage: `PUT /items/:id/over-receipt` `{"pct": 5}`, or `null` for the company setting. Unit prices come from the order. When the order has an item on more than one open line, the received line must name one (`poLineId`). A receipt posted with no lines receives everything still open.
 - **Three-way match.** New invoices get a `matchStatus` of `No PO` / `Pending GRN` / `Matched` / `Amount variance` from the linked PO and goods receipt.
 
+### Services
+
+An order line with no `itemId` is a service: it needs a `description`, and may carry `uom` and `workOrderNum`. Order a lump sum as quantity 1 (receive 0.4 for 40%), or one line per stage. A receipt with service lines (named by `poLineId`) is posted only after `POST /grns/:id/accept` `{"from","to"}`. The requester, the head of the requesting department or a holder of `procurement.accept_service` signs; never the person who raised or is buying the order. Changing the lines clears the sign-off. Service value goes to finance as expense, and the lines are sent to nobody as stock.
+
 ### Reports
 
 - `GET /reports/spend?from=YYYY-MM-DD&to=YYYY-MM-DD` (default: this year to date): spend by category, supplier, department and month; orders off contract and without a requisition; tender savings; cycle and approval waiting times. Spend is order value, so an invoice is not counted on top of its order.

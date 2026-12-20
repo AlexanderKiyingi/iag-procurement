@@ -346,7 +346,7 @@ func (p *Procurement) SubmitDeliveryNote(ctx context.Context, vendorID, poID str
 		SELECT pl.item_id::text, SUM(pl.qty) - SUM(pl.received_qty)
 		       - COALESCE((SELECT SUM(dl.qty) FROM delivery_note_lines dl JOIN delivery_notes dn ON dn.id = dl.delivery_note_id
 		                   WHERE dn.po_id = pl.po_id AND dn.status = 'Submitted' AND dl.item_id = pl.item_id), 0)
-		FROM po_lines pl WHERE pl.po_id::text = $1 GROUP BY pl.po_id, pl.item_id`, poID)
+		FROM po_lines pl WHERE pl.po_id::text = $1 AND pl.item_id IS NOT NULL GROUP BY pl.po_id, pl.item_id`, poID)
 	if err != nil {
 		return nil, err
 	}
@@ -704,7 +704,7 @@ func (p *Procurement) ListPortalPOs(ctx context.Context, vendorID string, pg Por
 		return out, nil
 	}
 	lrows, err := p.pool.Query(ctx, `
-		SELECT pl.po_id::text, pl.item_id::text, COALESCE(i.name, ''), pl.qty, pl.received_qty, pl.unit_price,
+		SELECT pl.po_id::text, COALESCE(pl.item_id::text, ''), COALESCE(i.name, pl.description), pl.qty, pl.received_qty, pl.unit_price,
 		       COALESCE((SELECT SUM(dl.qty) FROM delivery_note_lines dl JOIN delivery_notes dn ON dn.id = dl.delivery_note_id
 		                 WHERE dn.po_id = pl.po_id AND dn.status = 'Submitted' AND dl.item_id = pl.item_id), 0)
 		FROM po_lines pl LEFT JOIN items i ON i.id = pl.item_id

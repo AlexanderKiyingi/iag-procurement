@@ -90,7 +90,7 @@ func samePOLines(a, b []models.PoLine) bool {
 next:
 	for _, x := range a {
 		for i, y := range b {
-			if !used[i] && strings.EqualFold(strings.TrimSpace(x.ItemID), strings.TrimSpace(y.ItemID)) &&
+			if !used[i] && strings.EqualFold(x.ItemID, y.ItemID) && x.Description == y.Description && x.UOM == y.UOM &&
 				money(x.Qty).Equal(money(y.Qty)) && money(x.Price).Equal(money(y.Price)) {
 				used[i] = true
 				continue next

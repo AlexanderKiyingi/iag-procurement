@@ -218,14 +218,19 @@ type RfqQuoteLine struct {
 
 type PoLine struct {
 	// ID names the line, for a receipt to say which one it was received on.
-	ID          int     `json:"id,omitempty"`
+	ID int `json:"id,omitempty"`
+	// ItemID is "" on a service line, which Description names (migration 066).
 	ItemID      string  `json:"itemId"`
+	Description string  `json:"description,omitempty"`
+	UOM         string  `json:"uom,omitempty"`
 	Qty         float64 `json:"qty"`
 	Price       float64 `json:"price"`
 	ReceivedQty float64 `json:"receivedQty"`
 	// MaxQty is the most that may be received on the line in all: Qty plus the
 	// over-receipt percentage. Set on the order list and detail.
 	MaxQty float64 `json:"maxQty,omitempty"`
+	// WorkOrderNum is the maintenance work order this line is for.
+	WorkOrderNum string `json:"workOrderNum,omitempty"`
 }
 
 type Po struct {
@@ -301,6 +306,11 @@ type Grn struct {
 	QCStatus        string `json:"qcStatus"`
 	Warehouse       string `json:"warehouse"`
 	Notes           string `json:"notes"`
+	// Who accepted the work on service lines, and the days it covers.
+	AcceptedBy  string `json:"acceptedBy,omitempty"`
+	AcceptedAt  string `json:"acceptedAt,omitempty"`
+	ServiceFrom string `json:"serviceFrom,omitempty"`
+	ServiceTo   string `json:"serviceTo,omitempty"`
 }
 
 // GrnLine is one received line on a goods receipt; its qty*unitPrice drives
@@ -309,10 +319,12 @@ type GrnLine struct {
 	// PoLineID is the order line received (migration 057). Needed only when the
 	// order has the item on more than one open line. Unit price comes from the
 	// order line; UnitPrice is used only on a receipt with no order.
-	PoLineID  *int    `json:"poLineId,omitempty"`
-	ItemID    string  `json:"itemId"`
-	Qty       float64 `json:"qty"`
-	UnitPrice float64 `json:"unitPrice"`
+	PoLineID *int   `json:"poLineId,omitempty"`
+	ItemID   string `json:"itemId"`
+	// Description names a service line; it comes from the order line.
+	Description string  `json:"description,omitempty"`
+	Qty         float64 `json:"qty"`
+	UnitPrice   float64 `json:"unitPrice"`
 }
 
 type Invoice struct {

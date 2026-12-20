@@ -451,6 +451,9 @@ func (p *Procurement) recognizePOSpendOnReceipt(ctx context.Context, tx pgx.Tx, 
 		if err != nil {
 			return err
 		}
+		if err := assertServiceAccepted(ctx, tx, g.ID); err != nil {
+			return err
+		}
 		open := decimal.Max(total.Sub(spentRecognized), decimal.Zero)
 		receivedValue := open
 		if !wholeOrder {
@@ -636,7 +639,11 @@ func (p *Procurement) enqueueGrnPosted(ctx context.Context, tx pgx.Tx, g *models
 	if err != nil {
 		return err
 	}
-	if len(lines) == 0 && poID != "" {
+	services, err := grnServices(ctx, tx, g.ID)
+	if err != nil {
+		return err
+	}
+	if len(lines) == 0 && len(services) == 0 && poID != "" {
 		// Legacy receipt with no lines: it recognises the whole PO remainder, so
 		// the PO lines are the best description of what it received.
 		if lines, err = scanLines(`
@@ -652,17 +659,20 @@ func (p *Procurement) enqueueGrnPosted(ctx context.Context, tx pgx.Tx, g *models
 	for _, l := range lines {
 		quantity += l.Qty
 	}
+	for _, l := range services {
+		quantity += l.Qty
+	}
 	// Monetary value of the received lines, split into the part that capitalises
 	// into stock and the part that is period expense. Finance books the GR/IR
 	// accrual from these — and this is the only posting the delivery gets, so
 	// getting the split right here is the difference between an inventory
-	// balance and an expense.
+	// balance and an expense. A service is always expense.
 	var receivedValue, inventoryValue float64
 	if err := tx.QueryRow(ctx, `
 		SELECT COALESCE(SUM(gl.qty * gl.unit_price), 0),
 		       COALESCE(SUM(gl.qty * gl.unit_price) FILTER (WHERE i.stockable), 0)
 		FROM grn_lines gl
-		JOIN items i ON i.id = gl.item_id
+		LEFT JOIN items i ON i.id = gl.item_id
 		WHERE gl.grn_id = $1`, g.ID,
 	).Scan(&receivedValue, &inventoryValue); err != nil {
 		return err
@@ -695,7 +705,7 @@ func (p *Procurement) enqueueGrnPosted(ctx context.Context, tx pgx.Tx, g *models
 		GrnID: g.ID, PoID: poID, VendorID: g.VendorID, ReceivedBy: g.ReceivedBy,
 		ReceivedValue: valueStr, InventoryValue: inventoryStr,
 		Currency: currency, Dept: CanonicalDeptCode(dept), Quantity: qtyStr,
-		Lines: lines,
+		Lines: lines, Services: services,
 	})
 	if err != nil {
 		return err

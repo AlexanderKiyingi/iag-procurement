@@ -832,17 +832,18 @@ func syncPOLines(ctx context.Context, tx pgx.Tx, poID string, next []models.PoLi
 	type cur struct {
 		id       int64
 		itemID   string
+		service  string
 		received float64
 		used     bool
 	}
-	rows, err := tx.Query(ctx, `SELECT id, item_id::text, received_qty FROM po_lines WHERE po_id = $1 ORDER BY id`, poID)
+	rows, err := tx.Query(ctx, `SELECT id, COALESCE(item_id::text, ''), description, received_qty FROM po_lines WHERE po_id = $1 ORDER BY id`, poID)
 	if err != nil {
 		return err
 	}
 	var existing []*cur
 	for rows.Next() {
 		c := &cur{}
-		if err := rows.Scan(&c.id, &c.itemID, &c.received); err != nil {
+		if err := rows.Scan(&c.id, &c.itemID, &c.service, &c.received); err != nil {
 			rows.Close()
 			return err
 		}
@@ -854,23 +855,22 @@ func syncPOLines(ctx context.Context, tx pgx.Tx, poID string, next []models.PoLi
 		return err
 	}
 	for _, ln := range next {
-		item := strings.TrimSpace(ln.ItemID)
 		var match *cur
 		for _, c := range existing {
-			if !c.used && c.itemID == item {
+			if !c.used && c.itemID == ln.ItemID && c.service == ln.Description {
 				match = c
 				break
 			}
 		}
 		if match != nil {
 			match.used = true
-			if _, err := tx.Exec(ctx, `UPDATE po_lines SET qty = $2, unit_price = $3 WHERE id = $1`, match.id, ln.Qty, ln.Price); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE po_lines SET qty = $2, unit_price = $3, uom = $4, work_order_num = $5 WHERE id = $1`,
+				match.id, ln.Qty, ln.Price, ln.UOM, ln.WorkOrderNum); err != nil {
 				return err
 			}
 			continue
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO po_lines (po_id, item_id, qty, unit_price) VALUES ($1,$2,$3,$4)`,
-			poID, item, ln.Qty, ln.Price); err != nil {
+		if err := insertPOLine(ctx, tx, poID, ln); err != nil {
 			return err
 		}
 	}
@@ -890,7 +890,7 @@ func syncPOLines(ctx context.Context, tx pgx.Tx, poID string, next []models.PoLi
 
 // loadPOLines reads a PO's lines with their running received quantity.
 func loadPOLines(ctx context.Context, q querier, poID string) ([]models.PoLine, error) {
-	rows, err := q.Query(ctx, `SELECT id, item_id, qty, unit_price, received_qty FROM po_lines WHERE po_id::text = $1 ORDER BY id`, poID)
+	rows, err := q.Query(ctx, `SELECT id, COALESCE(item_id::text, ''), description, uom, work_order_num, qty, unit_price, received_qty FROM po_lines WHERE po_id::text = $1 ORDER BY id`, poID)
 	if err != nil {
 		return nil, err
 	}
@@ -898,7 +898,7 @@ func loadPOLines(ctx context.Context, q querier, poID string) ([]models.PoLine, 
 	out := []models.PoLine{}
 	for rows.Next() {
 		var ln models.PoLine
-		if err := rows.Scan(&ln.ID, &ln.ItemID, &ln.Qty, &ln.Price, &ln.ReceivedQty); err != nil {
+		if err := rows.Scan(&ln.ID, &ln.ItemID, &ln.Description, &ln.UOM, &ln.WorkOrderNum, &ln.Qty, &ln.Price, &ln.ReceivedQty); err != nil {
 			return nil, err
 		}
 		out = append(out, ln)
@@ -1053,14 +1053,16 @@ func (p *Procurement) UpdatePurchaseOrder(
 		if err != nil {
 			return nil, err
 		}
-		change.lines = !samePOLines(cur, *lines)
+		next := append([]models.PoLine(nil), *lines...)
 		var total float64
-		for _, ln := range *lines {
-			if ln.Qty <= 0 || ln.Price < 0 || strings.TrimSpace(ln.ItemID) == "" {
-				return nil, fmt.Errorf("%w: invalid line qty/price/itemId", ErrInvalidArgument)
+		for i := range next {
+			if err := checkPOLine(&next[i]); err != nil {
+				return nil, err
 			}
-			total += ln.Qty * ln.Price
+			total += next[i].Qty * next[i].Price
 		}
+		lines = &next
+		change.lines = !samePOLines(cur, next)
 		totalPtr = &total
 		if err := syncPOLines(ctx, tx, id, *lines); err != nil {
 			return nil, err
@@ -1465,6 +1467,10 @@ func (p *Procurement) UpdateGrn(
 		if err := insertGrnLines(ctx, tx, id, *lines); err != nil {
 			return nil, err
 		}
+		// The sign-off was for the old lines.
+		if err := clearServiceAcceptance(ctx, tx, id); err != nil {
+			return nil, err
+		}
 	}
 
 	if auditUser == "" {
@@ -1493,6 +1499,9 @@ func (p *Procurement) UpdateGrn(
 	newPO := deref(out.PoID)
 	poMoved := newPO != deref(prevPO)
 	if poMoved {
+		if err := clearServiceAcceptance(ctx, tx, id); err != nil {
+			return nil, err
+		}
 		// The lines named lines of the old order.
 		if lines == nil {
 			if _, err := tx.Exec(ctx, `UPDATE grn_lines SET po_line_id = NULL WHERE grn_id = $1`, id); err != nil {
