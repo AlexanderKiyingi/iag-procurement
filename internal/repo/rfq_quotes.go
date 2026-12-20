@@ -140,29 +140,6 @@ func assertRfqRequisition(ctx context.Context, tx pgx.Tx, reqID string) error {
 	return assertRequisitionOrderable(ctx, tx, reqID)
 }
 
-// assertInvitable requires every invited vendor to exist, be active, and not
-// be suspended for quality.
-func assertInvitable(ctx context.Context, tx pgx.Tx, ids []string) error {
-	for _, id := range ids {
-		id = strings.TrimSpace(id)
-		var status, quality string
-		err := tx.QueryRow(ctx, `SELECT status, quality_status FROM vendors WHERE id::text = $1`, id).Scan(&status, &quality)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%w: invited vendor %s does not exist", ErrInvalidArgument, id)
-		}
-		if err != nil {
-			return err
-		}
-		if s := strings.ToLower(strings.TrimSpace(status)); s != "active" && s != "" {
-			return fmt.Errorf("%w: invited vendor %s is %s, not active", ErrInvalidArgument, id, status)
-		}
-		if quality == "suspended" {
-			return fmt.Errorf("%w: invited vendor %s is suspended for quality", ErrInvalidArgument, id)
-		}
-	}
-	return nil
-}
-
 // replaceRfqLines validates and writes an RFQ's lines. With none given, the
 // RFQ gets one line describing the source requisition (requisitions carry no
 // lines of their own).
@@ -882,10 +859,8 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 		return nil, fmt.Errorf("%w: no matching quote to award for RFQ %s", ErrNotFound, rfqID)
 	}
 
-	if suspended, err := supplierSuspended(ctx, tx, win.VendorID); err != nil {
+	if err := assertSupplierUsable(ctx, tx, win.VendorID, useAward); err != nil {
 		return nil, err
-	} else if suspended {
-		return nil, ErrSupplierSuspended
 	}
 	if st.requisitionID != nil {
 		if err := assertRequisitionOrderable(ctx, tx, *st.requisitionID); err != nil {

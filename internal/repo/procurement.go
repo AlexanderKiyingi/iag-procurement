@@ -221,10 +221,8 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 		return nil, err
 	}
 
-	if suspended, err := supplierSuspended(ctx, tx, vendorID); err != nil {
+	if err := assertSupplierUsable(ctx, tx, vendorID, useOrder); err != nil {
 		return nil, err
-	} else if suspended {
-		return nil, ErrSupplierSuspended
 	}
 	if err := assertRequisitionOrderable(ctx, tx, requisitionID); err != nil {
 		return nil, err

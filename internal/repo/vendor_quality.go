@@ -3,12 +3,9 @@ package repo
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"iag-procurement/backend/internal/models"
 )
@@ -106,16 +103,3 @@ func (p *Procurement) ApplyQCRecommendation(ctx context.Context, rec QCRecommend
 
 // ErrSupplierSuspended is a purchase order to a supplier procurement suspended.
 var ErrSupplierSuspended = fmt.Errorf("%w: this supplier is suspended for quality — lift the suspension before ordering", ErrConflict)
-
-// supplierSuspended reports procurement's own suspension, not quality's advice.
-func supplierSuspended(ctx context.Context, tx pgx.Tx, vendorID string) (bool, error) {
-	var status string
-	err := tx.QueryRow(ctx, `SELECT quality_status FROM vendors WHERE id::text = $1`, strings.TrimSpace(vendorID)).Scan(&status)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return status == "suspended", nil
-}

@@ -359,6 +359,18 @@ type VendorUpsert struct {
 	Country  string
 	Currency string
 	Status   string
+	// Tax is added to the event when set (supplier compliance, migration 063).
+	// Left nil, the keys are absent, so a receiver never reads "no tax number"
+	// from an event that simply did not carry one.
+	Tax *VendorTax
+}
+
+// VendorTax is a supplier's tax identity as procurement holds it.
+type VendorTax struct {
+	TIN               string
+	LegalName         string
+	VATRegistered     bool
+	WithholdingExempt bool
 }
 
 // BuildVendorUpserted constructs the CloudEvents envelope for party.vendor.upserted
@@ -384,6 +396,12 @@ func BuildVendorUpserted(v VendorUpsert) (key string, payload []byte, err error)
 		"status":        status,
 		"supplier_type": "vendor",
 		"source":        Source,
+	}
+	if v.Tax != nil {
+		data["tin"] = v.Tax.TIN
+		data["legal_name"] = v.Tax.LegalName
+		data["vat_registered"] = v.Tax.VATRegistered
+		data["withholding_exempt"] = v.Tax.WithholdingExempt
 	}
 	evt := platformEvent{
 		ID:          uuid.NewString(),

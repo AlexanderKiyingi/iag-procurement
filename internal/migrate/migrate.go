@@ -156,6 +156,7 @@ func migrationFiles() []string {
 		"058_invoice_entered_by.sql",
 		"059_invoice_efris_number.sql",
 		"061_contract_lines.sql",
+		"063_supplier_compliance.sql",
 		"066_service_lines.sql",
 	}
 }

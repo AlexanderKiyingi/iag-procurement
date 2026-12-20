@@ -66,6 +66,10 @@ An order line with no `itemId` is a service: it needs a `description`, and may c
 - `GET /reports/spend?from=YYYY-MM-DD&to=YYYY-MM-DD` (default: this year to date): spend by category, supplier, department and month; orders off contract and without a requisition; tender savings; cycle and approval waiting times. Spend is order value, so an invoice is not counted on top of its order.
 - `GET /reports/supplier-scores`: the last twelve months per supplier from delivery, quality, invoices and quote response. Under three deliveries gives no score. A low score is a warning only.
 
+### Supplier compliance (migration 063)
+
+Each supplier has `legalName`, `tin`, `vatRegistered`, `withholdingExempt` (`PUT /vendors/:id/compliance`; they travel on every `party.vendor.upserted`). `GET /vendors/duplicates?tin=&name=` finds a supplier already on file; a tax number can belong to one supplier only. Documents (`/vendors/:id/documents`) carry type, number, dates, a `fileRef` (the attachment id) and who checked them. `PUT /admin/supplier-document-requirements` says which types each supplier category must keep (blank category = all). One check (`assertSupplierUsable`) serves new orders, moving an order to another supplier, awards and tender invitations. Quality suspension always refuses. A missing or expired required document is written to the audit log (`compliance-warning`) while `compliance_mode` is `warn` (the default) and refuses new work when it is `block`; "expiring in `compliance_warn_days`" (30) only warns. An inactive supplier is refused for invitations always, and for orders and awards only in block mode. Rules live in `supplier_settings`: `GET`/`PUT /admin/supplier-settings` (perm `procurement.manage_supplier_settings`).
+
 ### Approval matrices are data
 
 Nothing about who approves is hardcoded; all of it lives in tables an administrator edits at runtime (perm `procurement.manage_approval_chains`):

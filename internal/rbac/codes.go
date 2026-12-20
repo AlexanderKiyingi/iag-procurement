@@ -87,4 +87,9 @@ const (
 	AcknowledgeOwnPO      = "procurement.acknowledge_own_po"
 	SubmitOwnInvoice      = "procurement.submit_own_invoice"
 	SubmitOwnDeliveryNote = "procurement.submit_own_delivery_note"
+	// ManageSupplierSettings gates the supplier rules (documents warn or
+	// block, which supplier emails go out, reminders) and the list of
+	// documents each supplier category must keep. Changing it can block
+	// ordering or start emailing suppliers, so it is not a vendor edit.
+	ManageSupplierSettings = "procurement.manage_supplier_settings"
 )
