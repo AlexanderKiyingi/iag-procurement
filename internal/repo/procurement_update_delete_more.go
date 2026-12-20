@@ -672,11 +672,11 @@ func (p *Procurement) UpdateInvoice(
 	}
 	defer tx.Rollback(ctx)
 
-	var curStatus string
+	var curStatus, curVendor, curNo string
 	var curAmount, curVat float64
 	var curQty *float64
-	if err := tx.QueryRow(ctx, `SELECT status, amount, vat_amount, quantity FROM invoices WHERE id::text = $1 FOR UPDATE`, id).
-		Scan(&curStatus, &curAmount, &curVat, &curQty); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT status, amount, vat_amount, quantity, vendor_id::text, COALESCE(invoice_no, '') FROM invoices WHERE id::text = $1 FOR UPDATE`, id).
+		Scan(&curStatus, &curAmount, &curVat, &curQty, &curVendor, &curNo); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -701,6 +701,24 @@ func (p *Procurement) UpdateInvoice(
 	}
 	if err := validateInvoiceTax(nextAmount, nextVat, nextQty); err != nil {
 		return nil, err
+	}
+	// Check the number when it, or the supplier, changes, or when a rejected
+	// invoice is reopened. Other edits to an invoice that is already a copy
+	// still go through, so it can be corrected.
+	nextVendor, nextNo, nextStatus := curVendor, curNo, curStatus
+	if vendorID != nil {
+		nextVendor = strings.TrimSpace(*vendorID)
+	}
+	if invoiceNo != nil && strings.TrimSpace(*invoiceNo) != "" {
+		nextNo = strings.TrimSpace(*invoiceNo)
+	}
+	if status != nil {
+		nextStatus = *status
+	}
+	if !invoiceClosed(nextStatus) && (!strings.EqualFold(nextVendor, curVendor) || nextNo != strings.TrimSpace(curNo) || invoiceClosed(curStatus)) {
+		if err := assertInvoiceNoFree(ctx, tx, nextVendor, nextNo, id); err != nil {
+			return nil, err
+		}
 	}
 	var taxCodeArg *string
 	if tax.TaxCode != nil {
@@ -753,6 +771,9 @@ func (p *Procurement) UpdateInvoice(
 
 	out, err := scanInvoice(tx.QueryRow(ctx, `SELECT `+invoiceSelectCols+` FROM invoices WHERE id::text = $1`, id))
 	if err != nil {
+		return nil, err
+	}
+	if out.PossibleDuplicateOf, err = possibleDuplicates(ctx, tx, id); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {

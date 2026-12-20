@@ -83,6 +83,15 @@ const invoiceBookedSQL = `('approved','paid','part paid','partially paid')`
 // invoiceClosedSQL are invoices that no longer claim against their PO.
 const invoiceClosedSQL = `('rejected','cancelled','canceled','void')`
 
+// invoiceClosed is invoiceClosedSQL for a status in hand.
+func invoiceClosed(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "rejected", "cancelled", "canceled", "void":
+		return true
+	}
+	return false
+}
+
 // invoiceMatch is one evaluation of the three-way match.
 type invoiceMatch struct {
 	Status           string
