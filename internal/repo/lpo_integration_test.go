@@ -358,3 +358,94 @@ func TestLPOSettings(t *testing.T) {
 		t.Error("the picture is in the audit trail")
 	}
 }
+
+// Once goods arrive there is no second approval, so nothing agreed may be
+// replaced and passed on to the supplier.
+func TestPartReceivedOrderKeepsWhatWasAgreed(t *testing.T) {
+	f := newLPOFix(t)
+	po := f.order(t, PODelivery{Address: strp("Gate 1")})
+	f.edit(t, po.ID, nil, nil, nil, POPaymentTerms{Terms: strp("30 days")})
+	f.approve(t, po.ID, "Jane Doe")
+	f.p.pool.Exec(f.ctx, `UPDATE po_lines SET received_qty = 4 WHERE po_id::text = $1`, po.ID)
+	f.p.pool.Exec(f.ctx, `UPDATE purchase_orders SET status = 'Partially Received' WHERE id::text = $1`, po.ID)
+	for what, terms := range map[string]POPaymentTerms{
+		"address": {Delivery: PODelivery{Address: strp("Somewhere else")}},
+		"terms":   {Terms: strp("Cash in advance")},
+	} {
+		if _, err := f.p.UpdatePurchaseOrder(f.ctx, po.ID, nil, nil, nil, nil, nil, nil, nil, nil, "buyer@x", terms); !errors.Is(err, ErrConflict) {
+			t.Errorf("%s replaced after delivery started: %v", what, err)
+		}
+	}
+	// A contact was blank, so it can be added, and the approval still stands.
+	f.edit(t, po.ID, nil, nil, nil, POPaymentTerms{Delivery: PODelivery{Address: strp("Gate 1"), Contact: strp("Stores")}})
+	if is := f.latest(t, po.ID); is.revision != 2 || is.doc.DeliveryAddress != "Gate 1" || is.doc.DeliveryContact != "Stores" || len(is.doc.Approvers) != 1 {
+		t.Fatalf("copy = %+v", is)
+	}
+}
+
+// A supplier's answer belongs to the version they answered.
+func TestChangedOrderIsAnsweredAfresh(t *testing.T) {
+	f := newLPOFix(t)
+	po := f.order(t, PODelivery{Address: strp("Gate 1")})
+	f.approve(t, po.ID, "")
+	if _, err := f.p.AcknowledgePO(f.ctx, f.vendor1, po.ID, false, "Too far", "them@x"); err != nil {
+		t.Fatal(err)
+	}
+	f.edit(t, po.ID, nil, nil, nil, POPaymentTerms{Delivery: PODelivery{Address: strp("Gate 2")}})
+	f.approve(t, po.ID, "")
+	if ans, err := f.p.AcknowledgePO(f.ctx, f.vendor1, po.ID, true, "", "them@x"); err != nil || ans.AckStatus != AckAccepted {
+		t.Fatalf("the new version could not be accepted: %+v, %v", ans, err)
+	}
+}
+
+// An email that waited must not carry an order that no longer stands.
+func TestWaitingOrderEmailIsNotSentStale(t *testing.T) {
+	f := newLPOFix(t)
+	f.on(MsgOrderApproved)
+	send := func() []string {
+		t.Helper()
+		if _, err := f.svc.DispatchSupplierMessages(f.ctx, 50); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, m := range f.mail.to(f.email1) {
+			for _, a := range m.Attachments {
+				names = append(names, a.Filename)
+			}
+		}
+		return names
+	}
+	cancelled := f.order(t, PODelivery{})
+	f.approve(t, cancelled.ID, "")
+	f.edit(t, cancelled.ID, nil, nil, strp("Cancelled"), POPaymentTerms{})
+	changing := f.order(t, PODelivery{Address: strp("Gate 1")})
+	f.approve(t, changing.ID, "")
+	f.edit(t, changing.ID, nil, nil, nil, POPaymentTerms{Delivery: PODelivery{Address: strp("Gate 2")}})
+	if got := send(); len(got) != 0 {
+		t.Fatalf("sent %v", got)
+	}
+	if n := f.count(t, "subject_id = ANY($1) AND status = 'skipped'", []string{cancelled.ID, changing.ID}); n != 2 {
+		t.Fatalf("skipped = %d", n)
+	}
+	// Changed and settled while the email waited: it carries the new version.
+	settled := f.order(t, PODelivery{})
+	f.approve(t, settled.ID, "")
+	f.edit(t, settled.ID, nil, nil, nil, POPaymentTerms{Terms: strp("30 days")})
+	if got := send(); len(got) != 1 || !strings.HasSuffix(got[0], "-rev2.pdf") {
+		t.Fatalf("sent %v", got)
+	}
+}
+
+// An address set after the first signature is not slipped under it.
+func TestUsualAddressIsNotAddedUnderASignature(t *testing.T) {
+	f := newLPOFix(t)
+	po := f.order(t, PODelivery{})
+	if _, err := f.p.pool.Exec(f.ctx, `INSERT INTO purchase_order_approvals (po_id, tier, actor, decision, note) VALUES ($1::uuid, 99, 'first@x', 'approved', '')`, po.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.set(map[string]string{SettingLPODeliveryAddress: "Gate 9"})
+	f.approve(t, po.ID, "")
+	if is := f.latest(t, po.ID); is.doc.DeliveryAddress != "" {
+		t.Fatalf("address = %q", is.doc.DeliveryAddress)
+	}
+}

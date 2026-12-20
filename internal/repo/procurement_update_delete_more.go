@@ -1071,6 +1071,12 @@ func (p *Procurement) UpdatePurchaseOrder(
 		return nil, fmt.Errorf("%w: purchase order has receipts; its supplier, currency and budget can no longer be changed", ErrConflict)
 	}
 
+	// Once goods have arrived an order is not sent back for approval, so what
+	// the approvers agreed cannot be replaced any more. Blanks can be filled in.
+	if poIssued[curLower] && curLower != "approved" && (change.terms || change.delivery) {
+		return nil, fmt.Errorf("%w: purchase order has receipts; its agreed payment terms and delivery address can no longer be changed", ErrConflict)
+	}
+
 	// If lines are provided, replace and recompute total.
 	var priorLines []models.PoLine
 	var totalPtr *float64
@@ -1202,6 +1208,10 @@ func (p *Procurement) UpdatePurchaseOrder(
 				return nil, err
 			}
 			detail += "; sent back for approval"
+			// The supplier answered the old version. They answer the new one afresh.
+			if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET ack_status = '', ack_note = '', ack_at = NULL, ack_by = '' WHERE id = $1`, id); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// Book the commitment afresh on the new currency or budget, or again when a

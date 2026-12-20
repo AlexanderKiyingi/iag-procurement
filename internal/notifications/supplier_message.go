@@ -141,7 +141,14 @@ func (s *Service) DispatchSupplierMessages(ctx context.Context, limit int) (int,
 		if m.IssueID != 0 {
 			// Never without its document: if the file cannot be made the whole
 			// message waits and is tried again.
-			if name, pdf, err := s.makeOrderFile(ctx, m.IssueID); err != nil {
+			name, pdf, err := s.makeOrderFile(ctx, m.IssueID)
+			if errors.Is(err, notifyclient.ErrOutdated) {
+				if err := s.store.finishSupplierMessage(ctx, m.ID, "skipped", nil, err.Error()); err != nil {
+					return sent, err
+				}
+				continue
+			}
+			if err != nil {
 				failures = append(failures, "the order document could not be made: "+err.Error())
 			} else {
 				files = []notifyclient.Attachment{{Filename: name, ContentType: "application/pdf", Content: pdf}}

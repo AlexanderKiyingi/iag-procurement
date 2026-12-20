@@ -165,7 +165,8 @@ func applyPODelivery(ctx context.Context, tx pgx.Tx, poID string, d PODelivery) 
 }
 
 // fillDefaultDelivery gives an order with no delivery address the company's
-// usual one, with whom to ask for there.
+// usual one, with whom to ask for there. Not once someone has signed: they did
+// not see it.
 func fillDefaultDelivery(ctx context.Context, tx pgx.Tx, poID string) error {
 	addr, err := supplierSetting(ctx, tx, SettingLPODeliveryAddress)
 	if err != nil || addr == "" {
@@ -183,7 +184,9 @@ func fillDefaultDelivery(ctx context.Context, tx pgx.Tx, poID string) error {
 		UPDATE purchase_orders SET delivery_address = $2,
 		       delivery_contact = CASE WHEN delivery_contact = '' AND delivery_phone = '' THEN $3 ELSE delivery_contact END,
 		       delivery_phone   = CASE WHEN delivery_contact = '' AND delivery_phone = '' THEN $4 ELSE delivery_phone END
-		WHERE id::text = $1 AND delivery_address = ''`, poID, addr, contact, phone)
+		WHERE id::text = $1 AND delivery_address = ''
+		  AND NOT EXISTS (SELECT 1 FROM purchase_order_approvals a WHERE a.po_id = purchase_orders.id AND a.decision = 'approved' AND a.voided_at IS NULL)`,
+		poID, addr, contact, phone)
 	return err
 }
 
@@ -553,26 +556,26 @@ func (p *Procurement) PortalLPO(ctx context.Context, vendorID, poID string) (str
 	return p.renderLPO(ctx, p.pool, is.doc, is.revision, mark)
 }
 
-// IssuedLPOFile makes the file a supplier email carries.
+// IssuedLPOFile makes the file a supplier email carries. The email may go out
+// well after it was queued, so it carries the copy in force now, and fails with
+// notifyclient.ErrOutdated when the supplier should no longer be sent one: the
+// order was cancelled, is being changed, was deleted or moved to someone else.
 func (p *Procurement) IssuedLPOFile(ctx context.Context, issueID int64) (string, []byte, error) {
-	var raw []byte
-	var rev int
-	var status string
+	var poID, vendorID, status string
 	err := p.pool.QueryRow(ctx, `
-		SELECT i.document, i.revision, COALESCE(lower(btrim(po.status)), '')
-		  FROM purchase_order_issues i LEFT JOIN purchase_orders po ON po.id = i.po_id WHERE i.id = $1`, issueID).Scan(&raw, &rev, &status)
+		SELECT i.po_id::text, i.vendor_id::text, COALESCE(lower(btrim(po.status)), '')
+		  FROM purchase_order_issues i LEFT JOIN purchase_orders po ON po.id = i.po_id WHERE i.id = $1`, issueID).Scan(&poID, &vendorID, &status)
 	if err != nil {
 		return "", nil, err
 	}
-	var d lpo.Doc
-	if err := json.Unmarshal(raw, &d); err != nil {
+	now, err := latestIssue(ctx, p.pool, poID)
+	if err != nil {
 		return "", nil, err
 	}
-	mark := ""
-	if status == "cancelled" {
-		mark = lpo.MarkCancelled
+	if !poIssued[status] || now == nil || !strings.EqualFold(now.vendorID, vendorID) {
+		return "", nil, notifyclient.ErrOutdated
 	}
-	return p.renderLPO(ctx, p.pool, d, rev, mark)
+	return p.renderLPO(ctx, p.pool, now.doc, now.revision, "")
 }
 
 // LPOStatus is what the order page shows about the document.

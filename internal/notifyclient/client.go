@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,6 +29,10 @@ type DispatchRequest struct {
 	CausationID   string            `json:"causationId,omitempty"`
 	Attachments   []Attachment      `json:"attachments,omitempty"`
 }
+
+// ErrOutdated means what a message was about no longer stands, so it must not
+// be sent, now or on a retry.
+var ErrOutdated = errors.New("the order changed before this could be sent")
 
 // Attachment is a file an email carries. The central service takes up to 8 MiB
 // a file.

@@ -81,7 +81,7 @@ Ten message types (`tender_invited`, `tender_deadline_changed`, `tender_closing_
 
 The letterhead, VAT sentence, conditions and usual delivery address are the `lpo.*` supplier settings, blank as shipped. An order takes the usual address when it names none. `lpo.require_delivery` (`off`) refuses approval without one. Replacing an address that was agreed sends the order back for approval. Approvers are printed by the name in their sign-in token, never by email address.
 
-`GET /portal/purchase-orders/:id/lpo.pdf` gives a supplier its own issued copy: 404 for anyone else's or a never-issued order, 409 while a change is being approved. `order_approved` and `order_changed` emails carry the file and wait, with retries, if it cannot be made. `POST /purchase-orders/:id/lpo/email` sends it by hand (type `order_lpo`, the one type that is `on` as shipped); `GET /purchase-orders/:id/lpo` says where it would go, or why it cannot.
+`GET /portal/purchase-orders/:id/lpo.pdf` gives a supplier its own issued copy: 404 for anyone else's or a never-issued order, 409 while a change is being approved. `order_approved` and `order_changed` emails carry the file and wait, with retries, if it cannot be made. They carry the revision in force when they go, and are skipped if by then the order was cancelled, is being changed or belongs to another supplier. Sending an order back for approval clears the supplier's answer, so they answer the new version. Once goods have arrived, agreed terms and the delivery address cannot be replaced (409). `POST /purchase-orders/:id/lpo/email` sends it by hand (type `order_lpo`, the one type that is `on` as shipped); `GET /purchase-orders/:id/lpo` says where it would go, or why it cannot.
 
 ### Approval matrices are data
 
