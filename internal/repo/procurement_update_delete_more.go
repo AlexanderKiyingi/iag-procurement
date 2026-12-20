@@ -1357,15 +1357,23 @@ func (p *Procurement) DeletePurchaseOrder(ctx context.Context, id string, auditU
 
 	var vendorID, poBudgetID string
 	var poTotal, spentRecognized decimal.Decimal
-	var budgetCommitted bool
+	var budgetCommitted, issued bool
 	if err := tx.QueryRow(ctx, `
-		SELECT vendor_id, COALESCE(budget_id::text, ''), total, spent_recognized, budget_committed
+		SELECT vendor_id, COALESCE(budget_id::text, ''), total, spent_recognized, budget_committed,
+		       issued_vendor_id IS NOT NULL OR lower(btrim(status)) IN `+poIssuedSQL+`
 		FROM purchase_orders WHERE id = $1 FOR UPDATE`, id,
-	).Scan(&vendorID, &poBudgetID, &poTotal, &spentRecognized, &budgetCommitted); err != nil {
+	).Scan(&vendorID, &poBudgetID, &poTotal, &spentRecognized, &budgetCommitted, &issued); err != nil {
 		if err == pgx.ErrNoRows {
 			return ErrNotFound
 		}
 		return err
+	}
+
+	// A supplier may be holding this order. Cancelling keeps the record and, when
+	// those emails are on, tells them; deleting would leave them with an order we
+	// no longer know.
+	if issued {
+		return fmt.Errorf("%w: this order was issued to the supplier, so it cannot be deleted; cancel it instead", ErrConflict)
 	}
 
 	// Release the open firm encumbrance before deleting; recognized spend stays.

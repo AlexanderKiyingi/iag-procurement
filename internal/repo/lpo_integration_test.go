@@ -449,3 +449,28 @@ func TestUsualAddressIsNotAddedUnderASignature(t *testing.T) {
 		t.Fatalf("address = %q", is.doc.DeliveryAddress)
 	}
 }
+
+// An order a supplier was given stays on record, whatever became of it.
+func TestIssuedOrderCannotBeDeleted(t *testing.T) {
+	f := newLPOFix(t)
+	del := func(id string) error { return f.p.DeletePurchaseOrder(f.ctx, id, "buyer@x") }
+	po := f.order(t, PODelivery{Address: strp("Gate 1")})
+	f.approve(t, po.ID, "")
+	if err := del(po.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("approved: %v", err)
+	}
+	f.edit(t, po.ID, nil, nil, nil, POPaymentTerms{Delivery: PODelivery{Address: strp("Gate 2")}})
+	if err := del(po.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("sent back for approval: %v", err)
+	}
+	f.edit(t, po.ID, nil, nil, strp("Cancelled"), POPaymentTerms{})
+	if err := del(po.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("cancelled after it was issued: %v", err)
+	}
+	if _, err := f.p.GetPurchaseOrder(f.ctx, po.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := del(f.order(t, PODelivery{}).ID); err != nil {
+		t.Fatalf("never issued: %v", err)
+	}
+}
