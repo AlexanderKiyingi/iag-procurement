@@ -439,7 +439,8 @@ func TestPresentAndEmptyClearsEveryDate(t *testing.T) {
 	if _, err := p.pool.Exec(ctx, `UPDATE requisitions SET status = 'Approved' WHERE id = $1`, req.ID); err != nil {
 		t.Fatal(err)
 	}
-	rfq, err := p.CreateRfq(ctx, RfqInput{Title: "Clear dates", DueDate: &day, Invited: []string{vendorID}, RequisitionID: req.ID}, actor)
+	soon := time.Now().UTC().AddDate(0, 0, 14) // a closing date still ahead: one that has passed cannot be cleared
+	rfq, err := p.CreateRfq(ctx, RfqInput{Title: "Clear dates", DueDate: &soon, Invited: []string{vendorID}, RequisitionID: req.ID}, actor)
 	if err != nil {
 		t.Fatalf("rfq: %v", err)
 	}

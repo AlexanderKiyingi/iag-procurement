@@ -227,6 +227,9 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 	if err := assertRequisitionOrderable(ctx, tx, requisitionID); err != nil {
 		return nil, err
 	}
+	if err := lockRequisition(ctx, tx, requisitionID); err != nil {
+		return nil, err
+	}
 
 	var id string
 	docNo, err := insertWithDocNo(ctx, tx, docKindPurchaseOrder, now, purchaseOrdersDocNoKey, func(q pgx.Tx, docNo string) error {
@@ -249,6 +252,11 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 	if err != nil {
 		return nil, err
 	}
+	over, err := p.checkRequisitionOverage(ctx, tx, requisitionID, auditUser)
+	if err != nil {
+		return nil, err
+	}
+	warnings = append(warnings, over...)
 
 	// Link the PO back to its source requisition and advance the requisition
 	// to "Ordered" so its lifecycle reflects fulfillment (best-effort: only

@@ -158,7 +158,10 @@ func (p *Procurement) SpendInsight(ctx context.Context, from, to time.Time) (*Sp
 	if err := tx.QueryRow(ctx, `
 		WITH priced AS (
 			SELECT q.rfq_id, q.id AS quote_id, ql.rfq_line_id, ql.qty, f.awarded_at::date AS day,
-			       q.id = f.awarded_quote_id AS won, rl.item_id,
+			       -- A split tender has a winner per line; otherwise one quote won it all.
+			       CASE WHEN f.award_kind = 'split'
+			            THEN EXISTS (SELECT 1 FROM rfq_awards a WHERE a.quote_id = q.id AND rl.id = ANY(a.rfq_line_ids))
+			            ELSE q.id = f.awarded_quote_id END AS won, rl.item_id,
 			       `+toBaseSQL("ql.unit_price", "q.currency", "f.awarded_at::date", "$3")+` AS price
 			FROM rfqs f
 			JOIN rfq_quotes q ON q.rfq_id = f.id

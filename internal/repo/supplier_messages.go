@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -175,7 +176,7 @@ func (p *Procurement) queueTenderChanges(ctx context.Context, tx pgx.Tx, st rfqS
 
 // queueTenderDecided tells every supplier that quoted whether it won. The text
 // carries no price and no other supplier's name.
-func (p *Procurement) queueTenderDecided(ctx context.Context, tx pgx.Tx, rfqID, winnerVendorID, by string) error {
+func (p *Procurement) queueTenderDecided(ctx context.Context, tx pgx.Tx, rfqID string, winners []string, by string) error {
 	f, err := loadRfqFacts(ctx, tx, rfqID)
 	if err != nil {
 		return err
@@ -199,7 +200,7 @@ func (p *Procurement) queueTenderDecided(ctx context.Context, tx pgx.Tx, rfqID, 
 	}
 	for _, v := range quoted {
 		title, body := "Tender result: "+f.title, fmt.Sprintf("Thank you for quoting on %s. Your quote was not selected this time.", rfqLabel(f))
-		if strings.EqualFold(v, winnerVendorID) {
+		if slices.Contains(winners, v) {
 			body = fmt.Sprintf("Your quote on %s was successful. A purchase order will follow.", rfqLabel(f))
 		}
 		if err := enqueueSupplierMessage(ctx, tx, f.message(MsgTenderDecided, v, title, body, "tender_decided:"+rfqID+":"+v, by)); err != nil {

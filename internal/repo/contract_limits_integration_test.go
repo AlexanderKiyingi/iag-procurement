@@ -48,7 +48,7 @@ func newContractFixture(t *testing.T, value float64, currency string) contractFi
 	}
 	f.item = it.ID
 	day := func(s string) *time.Time { d, _ := time.Parse("2006-01-02", s); return &d }
-	ct, err := p.CreateContract(ctx, f.vendorID, "Cement supply", day("2020-01-01"), day("2099-12-31"), value, currency, "Active", 0, "", "t")
+	ct, err := p.CreateContract(ctx, f.vendorID, "Price list "+uuid.NewString()[:8], day("2020-01-01"), day("2099-12-31"), value, currency, "Active", 0, "", "t")
 	if err != nil {
 		t.Fatal(err)
 	}
