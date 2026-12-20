@@ -381,6 +381,9 @@ func (p *Procurement) UpdateRfq(
 	); err != nil {
 		return nil, err
 	}
+	if err := p.queueTenderChanges(ctx, tx, st, invitedVendorIDs, setDueArg, auditUser); err != nil {
+		return nil, err
+	}
 	out, err := readRfq(ctx, tx, st.id)
 	if err != nil {
 		return nil, err
@@ -1226,6 +1229,12 @@ func (p *Procurement) UpdatePurchaseOrder(
 		auditUser, "update", id, detail,
 	); err != nil {
 		return nil, err
+	}
+	// Only an order the supplier was told about is news when it is cancelled.
+	if nextStatus == "cancelled" && curLower == "approved" {
+		if err := p.queueOrderMessage(ctx, tx, id, MsgOrderCancelled, "order_cancelled:"+id, auditUser); err != nil {
+			return nil, err
+		}
 	}
 
 	// Build output

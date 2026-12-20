@@ -280,6 +280,13 @@ func (p *Procurement) reviewSupplierInvoice(ctx context.Context, id, next, note,
 			return nil, err
 		}
 	}
+	msg := MsgInvoiceAccept
+	if next == "Rejected" {
+		msg = MsgInvoiceReturn
+	}
+	if err := p.queueInvoiceMessage(ctx, tx, id, msg, note, actor); err != nil {
+		return nil, err
+	}
 	out, err := scanInvoice(tx.QueryRow(ctx, `SELECT `+invoiceSelectCols+` FROM invoices WHERE id::text = $1`, id))
 	if err != nil {
 		return nil, err

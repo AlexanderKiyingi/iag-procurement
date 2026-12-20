@@ -251,6 +251,11 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 	if _, err := tx.Exec(ctx, `UPDATE vendors SET open_pos = open_pos + 1 WHERE id = $1`, vendorID); err != nil {
 		return nil, err
 	}
+	if status == "Approved" {
+		if err := p.queueOrderApproved(ctx, tx, id, auditUser); err != nil {
+			return nil, err
+		}
+	}
 
 	if auditUser == "" {
 		auditUser = "unknown"

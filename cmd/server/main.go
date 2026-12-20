@@ -207,6 +207,8 @@ func main() {
 		}
 	}()
 
+	startSupplierWorkers(workerCtx, notifySvc, procurementRepo)
+
 	var commercialConsumer *consumer.Commercial
 	var supplyChainConsumer *consumer.SupplyChain
 	publisher := procevents.NewPublisher(procevents.PublisherConfig{

@@ -20,6 +20,9 @@ func (a *API) registerSupplierRoutes(data, mut *gin.RouterGroup) {
 	data.GET("/vendors/:id/documents", a.listVendorDocuments)
 	data.GET("/admin/supplier-document-requirements", a.listDocRequirements)
 	data.GET("/admin/supplier-settings", a.listSupplierSettings)
+	data.GET("/purchase-orders/:id/supplier-messages", a.supplierMessagesFor("purchase_order"))
+	data.GET("/rfqs/:id/supplier-messages", a.supplierMessagesFor("rfq"))
+	data.GET("/invoices/:id/supplier-messages", a.supplierMessagesFor("invoice"))
 
 	mut.PUT("/vendors/:id/compliance", middleware.RequirePermission(rbac.ChangeVendor), a.putVendorCompliance)
 	mut.POST("/vendors/:id/documents", middleware.RequirePermission(rbac.ChangeVendor), a.postVendorDocument)
@@ -27,6 +30,8 @@ func (a *API) registerSupplierRoutes(data, mut *gin.RouterGroup) {
 	mut.POST("/vendors/:id/documents/:docId/check", middleware.RequirePermission(rbac.ChangeVendor), a.checkVendorDocument)
 	mut.DELETE("/vendors/:id/documents/:docId", middleware.RequirePermission(rbac.ChangeVendor), a.deleteVendorDocument)
 	mut.PUT("/admin/supplier-document-requirements", middleware.RequirePermission(rbac.ManageSupplierSettings), a.putDocRequirements)
+	// Resend checks the right to change the kind of record the message is about.
+	mut.POST("/supplier-messages/:id/resend", a.resendSupplierMessage)
 	mut.PUT("/admin/supplier-settings", middleware.RequirePermission(rbac.ManageSupplierSettings), a.putSupplierSettings)
 }
 
