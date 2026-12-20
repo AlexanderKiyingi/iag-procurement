@@ -582,6 +582,8 @@ type InvoiceTaxPatch struct {
 	Quantity  *float64
 	VatAmount *float64
 	TaxCode   *string
+	// EfrisNumber: nil leaves it alone, "" clears it.
+	EfrisNumber *string
 }
 
 // UpdateInvoice patches an invoice that has not been approved. An approved
@@ -739,10 +741,11 @@ func (p *Procurement) UpdateInvoice(
 			due_date = CASE WHEN $11::bool THEN $10::date ELSE due_date END,
 			quantity = COALESCE($13, quantity),
 			vat_amount = COALESCE($14, vat_amount),
-			tax_code = COALESCE($15, tax_code)
+			tax_code = COALESCE($15, tax_code),
+			efris_number = COALESCE($16, efris_number)
 		WHERE id::text = $1`,
 		id, invNoArg, vendorID, poArg, amount, currency, status, dateArg, resolutionArg, dueArg, setDue, setDateArg,
-		tax.Quantity, tax.VatAmount, taxCodeArg,
+		tax.Quantity, tax.VatAmount, taxCodeArg, trimPtr(tax.EfrisNumber),
 	)
 	if err != nil {
 		return nil, err

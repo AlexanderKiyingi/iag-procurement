@@ -356,6 +356,8 @@ type Invoice struct {
 	// the buyer who accepted it. They cannot approve it (migration 058). Empty
 	// when not known.
 	EnteredBy string `json:"enteredBy,omitempty"`
+	// EfrisNumber is the supplier's EFRIS fiscal document number (migration 059).
+	EfrisNumber string `json:"efrisNumber"`
 	// Migration 047. SubmittedVia is "portal" for an invoice the supplier
 	// submitted (status "Submitted by Supplier" until a buyer accepts or
 	// rejects it), else "buyer". ReviewNote is the buyer's reason on reject.

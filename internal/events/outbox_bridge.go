@@ -78,6 +78,9 @@ type InvoiceReceived struct {
 	Dept string
 	// VatAmount / TaxCode split input VAT; Quantity feeds finance's qty match.
 	VatAmount, TaxCode, Quantity string
+	// EfrisNumber is the supplier's EFRIS fiscal document number; finance keeps
+	// it on the payable. Older finance versions ignore the field.
+	EfrisNumber string
 }
 
 // BuildInvoiceReceived constructs the CloudEvents envelope for a vendor invoice
@@ -116,6 +119,9 @@ func BuildInvoiceReceived(in InvoiceReceived) (key string, payload []byte, err e
 	}
 	if in.Quantity != "" {
 		data["quantity"] = in.Quantity
+	}
+	if in.EfrisNumber != "" {
+		data["efrisNumber"] = in.EfrisNumber
 	}
 	evt := platformEvent{
 		ID:          uuid.NewString(),

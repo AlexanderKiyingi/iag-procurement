@@ -350,6 +350,7 @@ type patchInvoiceBody struct {
 	Quantity           *float64 `json:"quantity"`
 	VatAmount          *float64 `json:"vatAmount"`
 	TaxCode            *string  `json:"taxCode"`
+	EfrisNumber        *string  `json:"efrisNumber"`
 }
 
 // validInvoiceStatuses is the allowed set for a PATCH status transition on an
@@ -447,7 +448,7 @@ func (a *API) patchInvoice(c *gin.Context) {
 		datePtr,
 		body.VarianceResolution,
 		duePtr,
-		repo.InvoiceTaxPatch{Quantity: body.Quantity, VatAmount: body.VatAmount, TaxCode: body.TaxCode},
+		repo.InvoiceTaxPatch{Quantity: body.Quantity, VatAmount: body.VatAmount, TaxCode: body.TaxCode, EfrisNumber: body.EfrisNumber},
 		authActorEmail(c),
 	)
 	if mapProcurementErr(c, err) {

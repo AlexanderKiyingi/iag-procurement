@@ -57,7 +57,7 @@ const invoiceSelectCols = `id, COALESCE(invoice_no, ''), invoice_no, vendor_id, 
 	match_status, invoice_date, payment_date, payment_method, variance_resolution, due_date,
 	quantity, vat_amount, tax_code, received_value, invoiced_to_date, vendor_mismatch, currency_mismatch,
 	approved_at, approved_by, submitted_via, supplier_note, review_note,
-	` + invoiceEnteredBySQL
+	` + invoiceEnteredBySQL + `, efris_number`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -70,7 +70,7 @@ func scanInvoice(r rowScanner) (models.Invoice, error) {
 	if err := r.Scan(&inv.ID, &inv.DocNo, &inv.InvoiceNo, &inv.VendorID, &inv.PoID, &inv.GrnID, &inv.Amount, &inv.AmountPaid,
 		&inv.Currency, &inv.Status, &inv.MatchStatus, &idate, &pdate, &inv.PaymentMethod, &inv.VarianceResolution, &ddate,
 		&inv.Quantity, &inv.VatAmount, &inv.TaxCode, &inv.ReceivedValue, &inv.InvoicedToDate, &inv.VendorMismatch, &inv.CurrencyMismatch,
-		&approvedAt, &inv.ApprovedBy, &inv.SubmittedVia, &inv.SupplierNote, &inv.ReviewNote, &inv.EnteredBy); err != nil {
+		&approvedAt, &inv.ApprovedBy, &inv.SubmittedVia, &inv.SupplierNote, &inv.ReviewNote, &inv.EnteredBy, &inv.EfrisNumber); err != nil {
 		return inv, err
 	}
 	inv.InvoiceDate = dayStr(idate)
@@ -365,6 +365,7 @@ func (p *Procurement) enqueueInvoiceReceived(ctx context.Context, tx pgx.Tx, inv
 		Amount: fmt.Sprintf("%.2f", inv.Amount), Currency: currencyOrBase(inv.Currency),
 		PoRef: poRef, DueDate: due, Dept: CanonicalDeptCode(dept),
 		VatAmount: vat, TaxCode: strings.TrimSpace(inv.TaxCode), Quantity: qty,
+		EfrisNumber: strings.TrimSpace(inv.EfrisNumber),
 	})
 	if err != nil {
 		return err
