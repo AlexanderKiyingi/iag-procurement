@@ -56,6 +56,10 @@ Requires `platform_user_id` on the vendor row (set during supplier invite/onboar
 - **Receipts are checked against the order.** Posting a goods receipt refuses items that are not on the order, another supplier, and quantities over what is still open plus `OVER_RECEIPT_TOLERANCE_PCT` (default 0). An item can carry its own percentage: `PUT /items/:id/over-receipt` `{"pct": 5}`, or `null` for the company setting. Unit prices come from the order. When the order has an item on more than one open line, the received line must name one (`poLineId`). A receipt posted with no lines receives everything still open.
 - **Three-way match.** New invoices get a `matchStatus` of `No PO` / `Pending GRN` / `Matched` / `Amount variance` from the linked PO and goods receipt.
 
+### Supplier compliance (migration 063)
+
+Each supplier has `legalName`, `tin`, `vatRegistered`, `withholdingExempt` (`PUT /vendors/:id/compliance`; they travel on every `party.vendor.upserted`). `GET /vendors/duplicates?tin=&name=` finds a supplier already on file; a tax number can belong to one supplier only. Documents (`/vendors/:id/documents`) carry type, number, dates, a `fileRef` (the attachment id) and who checked them. `PUT /admin/supplier-document-requirements` says which types each supplier category must keep (blank category = all). One check (`assertSupplierUsable`) serves new orders, moving an order to another supplier, awards and tender invitations. Quality suspension always refuses. A missing or expired required document is written to the audit log (`compliance-warning`) while `compliance_mode` is `warn` (the default) and refuses new work when it is `block`; "expiring in `compliance_warn_days`" (30) only warns. An inactive supplier is refused for invitations always, and for orders and awards only in block mode. Rules live in `supplier_settings`: `GET`/`PUT /admin/supplier-settings` (perm `procurement.manage_supplier_settings`).
+
 ### Approval matrices are data
 
 Nothing about who approves is hardcoded; all of it lives in tables an administrator edits at runtime (perm `procurement.manage_approval_chains`):

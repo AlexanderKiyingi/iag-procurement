@@ -46,6 +46,7 @@ var bootstrapPermissions = []permDef{
 	{ChangePlans, "Can change budget plans", "Edit work plans, budget work lines and procurement plans"},
 	{ChargeOtherDept, "Can charge other departments", "Charge a requisition to another department's budget"},
 	{ManageApprovalChains, "Can manage approval chains", "Edit the desk matrix: who holds each desk, its order and amount band"},
+	{ManageSupplierSettings, "Can manage supplier rules", "Set whether supplier documents warn or block, which supplier emails go out, reminders, and the documents each supplier type must keep"},
 	{AddRfq, "Can add RFQ", "Create requests for quotation"},
 	{ChangeRfq, "Can change RFQ", "Update requests for quotation"},
 	{DeleteRfq, "Can delete RFQ", "Delete requests for quotation"},

@@ -251,6 +251,8 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.PUT("/contracts/:id/cm-link", middleware.RequirePermission(rbac.ChangeContract), a.putContractCMLink)
 			mut.DELETE("/contracts/:id", middleware.RequirePermission(rbac.DeleteContract), a.deleteContract)
 
+			a.registerSupplierRoutes(data, mut)
+
 			inbox := sec.Group("")
 			inbox.Use(middleware.RequirePermission(rbac.ViewInbox))
 			{

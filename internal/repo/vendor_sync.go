@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +20,18 @@ func (p *Procurement) enqueueVendorUpsertedTx(ctx context.Context, tx pgx.Tx, v 
 	}
 	if strings.TrimSpace(v.PartyID) == "" {
 		return nil
+	}
+	// Every vendor event carries the tax fields, so an edit of the phone number
+	// cannot make a receiver think the tax number was removed.
+	if v.Tax == nil {
+		var t events.VendorTax
+		err := tx.QueryRow(ctx, `SELECT tin, legal_name, vat_registered, withholding_exempt FROM vendors WHERE party_id = $1::uuid`,
+			strings.TrimSpace(v.PartyID)).Scan(&t.TIN, &t.LegalName, &t.VATRegistered, &t.WithholdingExempt)
+		if err == nil {
+			v.Tax = &t
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 	}
 	key, payload, err := events.BuildVendorUpserted(v)
 	if err != nil {

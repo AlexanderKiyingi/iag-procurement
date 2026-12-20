@@ -1130,10 +1130,8 @@ func (p *Procurement) UpdatePurchaseOrder(
 		if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET ack_status = '', ack_note = '', ack_at = NULL, ack_by = '' WHERE id = $1`, id); err != nil {
 			return nil, err
 		}
-		if suspended, err := supplierSuspended(ctx, tx, newVendor); err != nil {
+		if err := assertSupplierUsable(ctx, tx, newVendor, useOrder); err != nil {
 			return nil, err
-		} else if suspended {
-			return nil, ErrSupplierSuspended
 		}
 		if _, err := tx.Exec(ctx, `UPDATE vendors SET open_pos = GREATEST(open_pos - 1, 0) WHERE id = $1`, curVendor); err != nil {
 			return nil, err
