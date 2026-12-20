@@ -480,6 +480,9 @@ type patchPoBody struct {
 	BudgetID      *string          `json:"budgetId"`
 	Items         *[]models.PoLine `json:"items"`         // if present: replace all lines and recompute total
 	RequisitionID *string          `json:"requisitionId"` // if present and empty: clear
+	// ContractOverrideReason goes with the permission to pass a contract's
+	// price or value limit; see overrideContext.
+	ContractOverrideReason string `json:"contractOverrideReason"`
 	poPaymentTermsFields
 }
 
@@ -542,8 +545,12 @@ func (a *API) patchPurchaseOrder(c *gin.Context) {
 		s := strings.TrimSpace(*body.RequisitionID)
 		reqID = &s // empty clears
 	}
+	ctx, ok := overrideContext(c, body.ContractOverrideReason)
+	if !ok {
+		return
+	}
 	row, err := a.procurement.UpdatePurchaseOrder(
-		c.Request.Context(),
+		ctx,
 		id,
 		body.VendorID,
 		body.Title,

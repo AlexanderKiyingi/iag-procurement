@@ -961,15 +961,15 @@ func (p *Procurement) UpdatePurchaseOrder(
 	// Load current vendor id (to adjust open_pos if vendor changes), the creator
 	// (segregation-of-duties), and the firm-encumbrance state (to keep committed
 	// in sync on edit/reject). Lock the PO row to serialize with GRN-posting.
-	var curVendor, createdBy, curStatus, poBudgetID, curCurrency, curTerms string
+	var curVendor, createdBy, curStatus, poBudgetID, curCurrency, curTerms, curContract string
 	var curTotal, spentRecognized float64
 	var budgetCommitted bool
 	if err := tx.QueryRow(ctx, `
 		SELECT vendor_id, COALESCE(created_by, ''), status, COALESCE(budget_id::text, ''), total, spent_recognized, budget_committed,
-		       COALESCE(currency, ''), COALESCE(payment_terms, '')
+		       COALESCE(currency, ''), COALESCE(payment_terms, ''), COALESCE(contract_id::text, '')
 		FROM purchase_orders WHERE id = $1 FOR UPDATE`, id,
 	).Scan(&curVendor, &createdBy, &curStatus, &poBudgetID, &curTotal, &spentRecognized, &budgetCommitted,
-		&curCurrency, &curTerms); err != nil {
+		&curCurrency, &curTerms, &curContract); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
@@ -1047,6 +1047,7 @@ func (p *Procurement) UpdatePurchaseOrder(
 	}
 
 	// If lines are provided, replace and recompute total.
+	var priorLines []models.PoLine
 	var totalPtr *float64
 	if lines != nil {
 		cur, err := loadPOLines(ctx, tx, id)
@@ -1054,6 +1055,7 @@ func (p *Procurement) UpdatePurchaseOrder(
 			return nil, err
 		}
 		change.lines = !samePOLines(cur, *lines)
+		priorLines = cur
 		var total float64
 		for _, ln := range *lines {
 			if ln.Qty <= 0 || ln.Price < 0 || strings.TrimSpace(ln.ItemID) == "" {
@@ -1121,6 +1123,12 @@ func (p *Procurement) UpdatePurchaseOrder(
 	}
 	if err := applyPOPaymentTerms(ctx, tx, id, firstTerms(paymentTerms)); err != nil {
 		return nil, err
+	}
+	// An order on a contract is held to its limits for what the edit adds.
+	if curContract != "" {
+		if err := p.checkContractOnEdit(ctx, tx, id, curContract, curLower, nextStatus, change, curTotal, newTotal, curCurrency, newCurrency, priorLines, auditUser); err != nil {
+			return nil, err
+		}
 	}
 
 	// Adjust vendor open_pos if vendor changed — and refuse moving an order

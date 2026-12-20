@@ -28,6 +28,11 @@ const (
 	// ChargeOtherDept exempts a requisition from the budget/department match
 	// (decision D2): its holder may charge another department's envelope.
 	ChargeOtherDept = "procurement.charge_other_dept"
+	// OverrideContractLimit lets its holder place an order past a supplier
+	// contract's agreed price, quantity or value, by giving a written reason
+	// that is kept on the order and in the audit trail. Held by nobody until
+	// authentication grants it.
+	OverrideContractLimit = "procurement.override_contract_limit"
 	// Tiered purchase-order approval (decision D4): the same amount bands as
 	// requisitions, mapped in purchase_order_approval_tiers.
 	ApprovePurchaseOrderTier1 = "procurement.approve_purchase_order_tier1"

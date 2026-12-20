@@ -978,6 +978,10 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 	if err := applyPOPaymentTerms(ctx, tx, poID, firstTerms(paymentTerms)); err != nil {
 		return nil, err
 	}
+	warnings, err := p.awardContractRules(ctx, tx, poID, win.VendorID, currencyOrBase(win.Currency), total, poLines, createdDay, auditUser)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(ctx, `UPDATE vendors SET open_pos = open_pos + 1 WHERE id::text = $1`, win.VendorID); err != nil {
 		return nil, err
 	}
@@ -1007,5 +1011,9 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return p.GetPurchaseOrder(ctx, poID)
+	po, err := p.GetPurchaseOrder(ctx, poID)
+	if err == nil {
+		po.Warnings = warnings
+	}
+	return po, err
 }

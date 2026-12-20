@@ -160,6 +160,7 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/invoices", a.listInvoices)
 				data.GET("/delivery-notes", a.listDeliveryNotes)
 				data.GET("/contracts", a.listContracts)
+				data.GET("/contracts/:id/lines", a.listContractLines)
 				data.GET("/payments", a.listPayments)
 				data.GET("/audit", a.listAudit)
 				// Year summary for the frontend's Reports page.
@@ -248,6 +249,9 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.DELETE("/invoices/:id", middleware.RequirePermission(rbac.DeleteInvoice), a.deleteInvoice)
 			mut.POST("/contracts", middleware.RequirePermission(rbac.AddContract), a.postContract)
 			mut.PATCH("/contracts/:id", middleware.RequirePermission(rbac.ChangeContract), a.patchContract)
+			mut.POST("/contracts/:id/lines", middleware.RequirePermission(rbac.ChangeContract), a.postContractLine)
+			mut.PATCH("/contracts/:id/lines/:lineId", middleware.RequirePermission(rbac.ChangeContract), a.patchContractLine)
+			mut.DELETE("/contracts/:id/lines/:lineId", middleware.RequirePermission(rbac.ChangeContract), a.deleteContractLine)
 			mut.PUT("/contracts/:id/cm-link", middleware.RequirePermission(rbac.ChangeContract), a.putContractCMLink)
 			mut.DELETE("/contracts/:id", middleware.RequirePermission(rbac.DeleteContract), a.deleteContract)
 
