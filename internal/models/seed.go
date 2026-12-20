@@ -258,6 +258,13 @@ type Po struct {
 	// Agreed payment terms and method (migration 044), set on PATCH or carried
 	// from the RFQ award. "" = unset.
 	PaymentTerms string `json:"paymentTerms"`
+	// Where the order is delivered and whom to ask for there (migration 069).
+	DeliveryAddress string `json:"deliveryAddress"`
+	DeliveryContact string `json:"deliveryContact"`
+	DeliveryPhone   string `json:"deliveryPhone"`
+	// Issued: the order was given to its supplier at some point, so it can be
+	// cancelled but not deleted.
+	Issued bool `json:"issued"`
 	// Migration 047: the supplier's answer to the order through the portal.
 	// AckStatus is "" (no answer yet), "Accepted" or "Declined"; AckNote is
 	// the reason given; AckAt is RFC 3339.

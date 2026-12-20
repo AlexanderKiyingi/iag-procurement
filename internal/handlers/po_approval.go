@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"iag-procurement/backend/internal/middleware"
+	"iag-procurement/backend/internal/repo"
 )
 
 // requireAnyPOApprovalPerm gates the PO approve/reject routes on holding at
@@ -64,7 +65,7 @@ func (a *API) decidePurchaseOrder(c *gin.Context, approve bool) {
 	if approve {
 		fn = a.procurement.ApprovePurchaseOrder
 	}
-	po, approval, err := fn(c.Request.Context(), id, authActorEmail(c), hasPerm, strings.TrimSpace(body.Note))
+	po, approval, err := fn(repo.WithSignerName(c.Request.Context(), signerName(c)), id, authActorEmail(c), hasPerm, strings.TrimSpace(body.Note))
 	if mapProcurementErr(c, err) {
 		return
 	}

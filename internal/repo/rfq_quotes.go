@@ -962,6 +962,9 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 	if err := applyPOPaymentTerms(ctx, tx, poID, firstTerms(paymentTerms)); err != nil {
 		return nil, err
 	}
+	if err := fillDefaultDelivery(ctx, tx, poID); err != nil {
+		return nil, err
+	}
 	contractWarn, err := p.awardContractRules(ctx, tx, poID, win.VendorID, currencyOrBase(win.Currency), total, poLines, createdDay, auditUser)
 	if err != nil {
 		return nil, err

@@ -16,12 +16,13 @@ import (
 )
 
 type Claims struct {
-	Email        string   `json:"email"`
-	IsSuperuser  bool     `json:"is_superuser"`
-	IsStaff      bool     `json:"is_staff"`
-	Groups       []string `json:"groups"`
-	Roles        []string `json:"roles"`
-	Permissions  []string `json:"permissions"`
+	Email       string   `json:"email"`
+	Name        string   `json:"name"`
+	IsSuperuser bool     `json:"is_superuser"`
+	IsStaff     bool     `json:"is_staff"`
+	Groups      []string `json:"groups"`
+	Roles       []string `json:"roles"`
+	Permissions []string `json:"permissions"`
 	jwt.RegisteredClaims
 }
 

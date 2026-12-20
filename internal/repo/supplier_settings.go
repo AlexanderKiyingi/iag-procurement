@@ -2,12 +2,15 @@ package repo
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"iag-procurement/backend/internal/lpo"
 )
 
 // Supplier rules that someone may want to change without a deploy. Every one
@@ -30,6 +33,11 @@ const (
 	kindPositiveInt
 	kindOnOff
 	kindEmail
+	kindLine     // one line of text
+	kindText     // an address
+	kindLongText // conditions of purchase
+	kindVAT
+	kindLogo
 )
 
 type settingDef struct {
@@ -41,7 +49,7 @@ type settingDef struct {
 // by its own setting message.<type>.
 var SupplierMessageTypes = []string{
 	"tender_invited", "tender_deadline_changed", "tender_closing_soon", "tender_decided",
-	"order_approved", "order_changed", "order_cancelled",
+	"order_approved", "order_changed", "order_cancelled", MsgOrderLPO,
 	"invoice_accepted", "invoice_returned", "invoice_paid",
 }
 
@@ -56,7 +64,14 @@ func supplierSettingDefs() map[string]settingDef {
 	}
 	for _, t := range SupplierMessageTypes {
 		k := settingMessagePrefix + t
-		defs[k] = settingDef{k, "off", kindOnOff}
+		def := "off"
+		if t == MsgOrderLPO {
+			def = "on" // sent only when a buyer presses "Email LPO"
+		}
+		defs[k] = settingDef{k, def, kindOnOff}
+	}
+	for _, d := range lpoSettingDefs() {
+		defs[d.key] = d
 	}
 	return defs
 }
@@ -71,6 +86,26 @@ type SupplierSetting struct {
 func normalizeSetting(d settingDef, v string) (string, error) {
 	v = strings.TrimSpace(v)
 	switch d.kind {
+	case kindLine:
+		return cleanText(d.key, v, 200, true)
+	case kindText:
+		return cleanText(d.key, v, 500, false)
+	case kindLongText:
+		return cleanText(d.key, v, 6000, false)
+	case kindVAT:
+		v = strings.ToLower(v)
+		if v != "" && lpo.VATText(v) == "" {
+			return "", fmt.Errorf("%w: %s must be inclusive, exclusive, exempt or blank", ErrInvalidArgument, d.key)
+		}
+	case kindLogo:
+		if v == "" {
+			return "", nil
+		}
+		mime, img, err := decodeLogo(v)
+		if err != nil {
+			return "", err
+		}
+		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(img), nil
 	case kindChoiceWarnBlock:
 		v = strings.ToLower(v)
 		if v != "warn" && v != "block" {
@@ -190,7 +225,7 @@ func (p *Procurement) PutSupplierSettings(ctx context.Context, changes map[strin
 			return nil, err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO audit_entries (username, action, target, detail) VALUES ($1,'update',$2,$3)`,
-			auditName(by), k, "supplier setting set to "+v); err != nil {
+			auditName(by), k, auditedSetting(k, v)); err != nil {
 			return nil, err
 		}
 	}
@@ -198,6 +233,17 @@ func (p *Procurement) PutSupplierSettings(ctx context.Context, changes map[strin
 		return nil, err
 	}
 	return p.ListSupplierSettings(ctx)
+}
+
+// auditedSetting words a change for the audit trail, without the picture itself.
+func auditedSetting(key, v string) string {
+	if key == SettingLPOLogo {
+		if v == "" {
+			return "logo removed"
+		}
+		return "logo changed"
+	}
+	return "supplier setting set to " + v
 }
 
 func auditName(u string) string {

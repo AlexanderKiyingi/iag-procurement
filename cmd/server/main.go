@@ -160,6 +160,7 @@ func main() {
 	procurementRepo.SetInvoiceVarianceTolerance(cfg.InvoiceVariancePct)
 	procurementRepo.SetOverReceiptTolerance(cfg.OverReceiptPct)
 	procurementRepo.SetControls(repo.ControlsFromEnv())
+	notifySvc.SetOrderFile(procurementRepo.IssuedLPOFile)
 
 	// Contract-ending reminders (in-app only). Each (contract, end date, days)
 	// is raised once however many copies of the service run this loop.
