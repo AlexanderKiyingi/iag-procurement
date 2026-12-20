@@ -558,3 +558,69 @@ func TestChangingTheClosingDate(t *testing.T) {
 		t.Fatalf("a refused change raised a notice: %d", notices())
 	}
 }
+
+// A service asked for on a requisition is tendered and ordered as a service;
+// a goods line nobody linked to the catalogue is still refused.
+func TestServiceIsTenderedAndOrdered(t *testing.T) {
+	p, ctx := testProcurement(t)
+	f := tenderSetup(t, p, ctx, 2)
+	lines := []RequisitionLineInput{{Description: "Roof repair", Qty: 1, UOM: "job", EstUnitPrice: 400, Service: true}, {ItemID: f.items[0], Qty: 2, EstUnitPrice: 50}}
+	req, err := p.CreateRequisition(WithChargeOtherDept(ctx), "Roof", "ANY", "req@x", "", "", nil, 500, "UGX", f.budgetID, "", "req@x", RequisitionAssignment{Lines: &lines})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(req.Lines) != 2 || !req.Lines[0].Service || req.Lines[1].Service {
+		t.Fatalf("lines = %+v", req.Lines)
+	}
+	if _, _, err := p.ApproveRequisitionTier(ctx, req.ID, "boss-"+uuid.NewString(), func(string) bool { return true }, ""); err != nil {
+		t.Fatal(err)
+	}
+	unsealed := false
+	for _, split := range []bool{false, true} {
+		r, err := p.CreateRfq(ctx, RfqInput{Title: "Roof", RequisitionID: req.ID, Invited: f.vendors[:2], Sealed: &unsealed}, "buyer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Lines) != 2 || !r.Lines[0].Service {
+			t.Fatalf("rfq lines = %+v", r.Lines)
+		}
+		q, err := p.CreateRfqQuote(ctx, r.ID, QuoteInput{VendorID: f.vendors[0], Currency: "UGX", Lines: []QuoteLineInput{
+			{RfqLineID: r.Lines[0].ID, UnitPrice: 390}, {RfqLineID: r.Lines[1].ID, UnitPrice: 45}}}, "buyer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var po *models.Po
+		if split {
+			res, err := p.AwardRfqSplit(ctx, r.ID, SplitAwardInput{Justification: "only complete offer", Assignments: []SplitAssignment{
+				{RfqLineID: r.Lines[0].ID, QuoteID: q.ID}, {RfqLineID: r.Lines[1].ID, QuoteID: q.ID}}}, "buyer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			po = res.Orders[0]
+		} else if po, err = p.AwardRfq(ctx, r.ID, q.ID, "", "only complete offer", "", nil, "buyer"); err != nil {
+			t.Fatal(err)
+		}
+		if len(po.Items) != 2 || po.Items[0].Description != "Roof repair" || po.Items[0].ItemID != "" || po.Items[0].UOM != "job" || po.Items[1].ItemID != f.items[0] {
+			t.Fatalf("split=%v: order lines = %+v", split, po.Items)
+		}
+		cancelled := "Cancelled"
+		if _, err := p.UpdatePurchaseOrder(ctx, po.ID, nil, nil, nil, &cancelled, nil, nil, nil, nil, "t"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.pool.Exec(ctx, `UPDATE requisitions SET status = 'Approved' WHERE id = $1`, req.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	r, err := p.CreateRfq(ctx, RfqInput{Title: "Unlinked", Invited: f.vendors[:2], Sealed: &unsealed, Lines: []RfqLineInput{{Description: "Ladder", Qty: 1}}}, "buyer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := p.CreateRfqQuote(ctx, r.ID, QuoteInput{VendorID: f.vendors[0], Currency: "UGX", Lines: []QuoteLineInput{{RfqLineID: r.Lines[0].ID, UnitPrice: 9}}}, "buyer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.AwardRfq(ctx, r.ID, q.ID, "", "only offer we had", "", nil, "buyer"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("unlinked goods: %v", err)
+	}
+}

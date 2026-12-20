@@ -116,12 +116,13 @@ type rfqLineBody struct {
 	Description string  `json:"description"`
 	Qty         float64 `json:"qty"`
 	UOM         string  `json:"uom"`
+	Service     bool    `json:"service"`
 }
 
 func rfqLineInputs(in []rfqLineBody) []repo.RfqLineInput {
 	out := make([]repo.RfqLineInput, 0, len(in))
 	for _, l := range in {
-		out = append(out, repo.RfqLineInput{ItemID: l.ItemID, Description: l.Description, Qty: l.Qty, UOM: l.UOM})
+		out = append(out, repo.RfqLineInput{ItemID: l.ItemID, Description: l.Description, Qty: l.Qty, UOM: l.UOM, Service: l.Service})
 	}
 	return out
 }

@@ -72,12 +72,14 @@ type Budget struct {
 // RequisitionLine is one line a requisition asks for (migration 046).
 // EstTotal is Qty × EstUnitPrice.
 type RequisitionLine struct {
-	ID           string  `json:"id"`
-	LineNo       int     `json:"lineNo"`
-	ItemID       string  `json:"itemId"`
-	Description  string  `json:"description"`
-	Qty          float64 `json:"qty"`
-	UOM          string  `json:"uom"`
+	ID          string  `json:"id"`
+	LineNo      int     `json:"lineNo"`
+	ItemID      string  `json:"itemId"`
+	Description string  `json:"description"`
+	Qty         float64 `json:"qty"`
+	UOM         string  `json:"uom"`
+	// Service marks work rather than goods (migration 067).
+	Service      bool    `json:"service,omitempty"`
 	EstUnitPrice float64 `json:"estUnitPrice"`
 	EstTotal     float64 `json:"estTotal"`
 }
@@ -179,6 +181,8 @@ type RfqLine struct {
 	Description string  `json:"description"`
 	Qty         float64 `json:"qty"`
 	UOM         string  `json:"uom"`
+	// Service marks work rather than goods (migration 067).
+	Service bool `json:"service,omitempty"`
 }
 
 // RfqQuote is a vendor quote against an RFQ, entered by a buyer or submitted

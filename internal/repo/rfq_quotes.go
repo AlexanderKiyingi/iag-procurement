@@ -26,6 +26,8 @@ type RfqLineInput struct {
 	Description string
 	Qty         float64
 	UOM         string
+	// Service marks work rather than goods; ignored on a line with an item.
+	Service bool `json:"service"`
 }
 
 // QuoteLineInput is one priced line of a quote.
@@ -194,8 +196,8 @@ func replaceRfqLines(ctx context.Context, tx pgx.Tx, rfqID string, lines []RfqLi
 			uom = "ea"
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO rfq_lines (rfq_id, line_no, item_id, description, qty, uom) VALUES ($1,$2,NULLIF($3,'')::uuid,$4,$5,$6)`,
-			rfqID, i+1, item, desc, ln.Qty, uom); err != nil {
+			INSERT INTO rfq_lines (rfq_id, line_no, item_id, description, qty, uom, service) VALUES ($1,$2,NULLIF($3,'')::uuid,$4,$5,$6,$7)`,
+			rfqID, i+1, item, desc, ln.Qty, uom, ln.Service && item == ""); err != nil {
 			return err
 		}
 	}
@@ -241,7 +243,7 @@ func attachRfqLines(ctx context.Context, q querier, rfqs []models.Rfq) error {
 		ids[i] = rfqs[i].ID
 	}
 	rows, err := q.Query(ctx, `
-		SELECT rfq_id::text, id::text, item_id::text, description, qty, uom
+		SELECT rfq_id::text, id::text, item_id::text, description, qty, uom, service
 		FROM rfq_lines WHERE rfq_id::text = ANY($1) ORDER BY rfq_id, line_no, id`, ids)
 	if err != nil {
 		return err
@@ -251,7 +253,7 @@ func attachRfqLines(ctx context.Context, q querier, rfqs []models.Rfq) error {
 	for rows.Next() {
 		var rfqID string
 		var l models.RfqLine
-		if err := rows.Scan(&rfqID, &l.ID, &l.ItemID, &l.Description, &l.Qty, &l.UOM); err != nil {
+		if err := rows.Scan(&rfqID, &l.ID, &l.ItemID, &l.Description, &l.Qty, &l.UOM, &l.Service); err != nil {
 			return err
 		}
 		by[rfqID] = append(by[rfqID], l)
@@ -876,36 +878,23 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 	// PO lines from the quote lines; every awarded line needs an item.
 	var poLines []models.PoLine
 	if len(win.Lines) > 0 {
-		items := map[string]*string{}
-		rows, err := tx.Query(ctx, `SELECT id::text, item_id::text, line_no FROM rfq_lines WHERE rfq_id::text = $1`, st.id)
+		asked, err := loadTenderLines(ctx, tx, st.id)
 		if err != nil {
 			return nil, err
 		}
-		nos := map[string]int{}
-		for rows.Next() {
-			var id string
-			var item *string
-			var no int
-			if err := rows.Scan(&id, &item, &no); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			items[id], nos[id] = item, no
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
+		byID := map[string]tenderLine{}
+		for _, l := range asked {
+			byID[l.id] = l
 		}
 		for _, ql := range win.Lines {
 			if ql.Qty <= 0 {
 				continue
 			}
-			item := items[ql.RfqLineID]
-			if item == nil || *item == "" {
-				return nil, fmt.Errorf("%w: RFQ line %d has no catalogue item; link one before awarding", ErrInvalidArgument, nos[ql.RfqLineID])
+			ln, err := byID[ql.RfqLineID].poLine(ql.Qty, *ql.UnitPrice)
+			if err != nil {
+				return nil, err
 			}
-			poLines = append(poLines, models.PoLine{ItemID: *item, Qty: ql.Qty, Price: *ql.UnitPrice})
+			poLines = append(poLines, ln)
 		}
 		if len(poLines) == 0 {
 			return nil, fmt.Errorf("%w: the winning quote offers no line", ErrInvalidArgument)

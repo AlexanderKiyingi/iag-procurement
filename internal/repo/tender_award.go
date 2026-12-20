@@ -142,6 +142,38 @@ type splitGroup struct {
 	poID    string
 }
 
+// tenderLine is an RFQ line as an award reads it.
+type tenderLine struct {
+	id, item, desc, uom string
+	no                  int
+	service             bool
+}
+
+func loadTenderLines(ctx context.Context, tx pgx.Tx, rfqID string) ([]tenderLine, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, COALESCE(item_id::text, ''), description, uom, line_no, service
+		FROM rfq_lines WHERE rfq_id::text = $1 ORDER BY line_no, id`, rfqID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (l tenderLine, err error) {
+		err = r.Scan(&l.id, &l.item, &l.desc, &l.uom, &l.no, &l.service)
+		return
+	})
+}
+
+// poLine is the order line a winning offer on this line buys. Goods need a
+// catalogue item; a service is ordered by its description.
+func (l tenderLine) poLine(qty, price float64) (models.PoLine, error) {
+	if l.item != "" {
+		return models.PoLine{ItemID: l.item, Qty: qty, Price: price}, nil
+	}
+	if !l.service {
+		return models.PoLine{}, fmt.Errorf("%w: RFQ line %d has no catalogue item; link one before awarding, or mark it as a service", ErrInvalidArgument, l.no)
+	}
+	return models.PoLine{Description: l.desc, UOM: l.uom, Qty: qty, Price: price}, nil
+}
+
 func vendorLabel(ctx context.Context, q querier, id string) string {
 	var name string
 	if err := q.QueryRow(ctx, `SELECT name FROM vendors WHERE id::text = $1`, id).Scan(&name); err != nil || name == "" {
@@ -197,29 +229,13 @@ func (p *Procurement) AwardRfqSplit(ctx context.Context, rfqID string, in SplitA
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, `SELECT id::text, item_id::text, line_no FROM rfq_lines WHERE rfq_id::text = $1 ORDER BY line_no, id`, st.id)
+	rfqLines, err := loadTenderLines(ctx, tx, st.id)
 	if err != nil {
 		return nil, err
 	}
-	type rfqLine struct {
-		id   string
-		item *string
-		no   int
-	}
-	var rfqLines []rfqLine
-	byLine := map[string]rfqLine{}
-	for rows.Next() {
-		var l rfqLine
-		if err := rows.Scan(&l.id, &l.item, &l.no); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		rfqLines = append(rfqLines, l)
+	byLine := map[string]tenderLine{}
+	for _, l := range rfqLines {
 		byLine[l.id] = l
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	if len(rfqLines) == 0 {
 		return nil, fmt.Errorf("%w: this RFQ has no lines to split; award a single winner", ErrInvalidArgument)
@@ -259,8 +275,9 @@ func (p *Procurement) AwardRfqSplit(ctx context.Context, rfqID string, in SplitA
 		if offer == nil {
 			return nil, fmt.Errorf("%w: %s did not price RFQ line %d", ErrInvalidArgument, vendorLabel(ctx, tx, win.VendorID), l.no)
 		}
-		if l.item == nil || *l.item == "" {
-			return nil, fmt.Errorf("%w: RFQ line %d has no catalogue item; link one before awarding", ErrInvalidArgument, l.no)
+		ln, err := l.poLine(offer.Qty, *offer.UnitPrice)
+		if err != nil {
+			return nil, err
 		}
 		g := byQuote[win.ID]
 		if g == nil {
@@ -269,7 +286,7 @@ func (p *Procurement) AwardRfqSplit(ctx context.Context, rfqID string, in SplitA
 			groups = append(groups, g)
 		}
 		g.lineIDs = append(g.lineIDs, lineID)
-		g.lines = append(g.lines, models.PoLine{ItemID: *l.item, Qty: offer.Qty, Price: *offer.UnitPrice})
+		g.lines = append(g.lines, ln)
 		g.total += offer.Qty * *offer.UnitPrice
 	}
 	for _, l := range rfqLines {

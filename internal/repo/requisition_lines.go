@@ -21,10 +21,12 @@ import (
 
 // RequisitionLineInput is one line as the form sends it.
 type RequisitionLineInput struct {
-	ItemID       string  `json:"itemId"`
-	Description  string  `json:"description"`
-	Qty          float64 `json:"qty"`
-	UOM          string  `json:"uom"`
+	ItemID      string  `json:"itemId"`
+	Description string  `json:"description"`
+	Qty         float64 `json:"qty"`
+	UOM         string  `json:"uom"`
+	// Service marks work rather than goods; ignored on a line with an item.
+	Service      bool    `json:"service"`
 	EstUnitPrice float64 `json:"estUnitPrice"`
 }
 
@@ -98,9 +100,9 @@ func replaceRequisitionLines(ctx context.Context, tx pgx.Tx, reqID string, lines
 			}
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO requisition_lines (requisition_id, line_no, item_id, description, qty, uom, est_unit_price)
-			VALUES ($1::uuid, $2, NULLIF($3, '')::uuid, $4, $5, $6, $7)`,
-			reqID, i+1, item, desc, l.Qty, uom, l.EstUnitPrice); err != nil {
+			INSERT INTO requisition_lines (requisition_id, line_no, item_id, description, qty, uom, est_unit_price, service)
+			VALUES ($1::uuid, $2, NULLIF($3, '')::uuid, $4, $5, $6, $7, $8)`,
+			reqID, i+1, item, desc, l.Qty, uom, l.EstUnitPrice, l.Service && item == ""); err != nil {
 			return err
 		}
 	}
@@ -121,7 +123,7 @@ func attachRequisitionLines(ctx context.Context, q querier, rs []*models.Requisi
 		byID[r.ID] = append(byID[r.ID], r)
 	}
 	rows, err := q.Query(ctx, `
-		SELECT requisition_id::text, id::text, line_no, COALESCE(item_id::text, ''), description, qty::float8, uom, est_unit_price::float8
+		SELECT requisition_id::text, id::text, line_no, COALESCE(item_id::text, ''), description, qty::float8, uom, est_unit_price::float8, service
 		FROM requisition_lines WHERE requisition_id = ANY($1::text[]::uuid[])
 		ORDER BY requisition_id, line_no`, ids)
 	if err != nil {
@@ -131,7 +133,7 @@ func attachRequisitionLines(ctx context.Context, q querier, rs []*models.Requisi
 	for rows.Next() {
 		var reqID string
 		var l models.RequisitionLine
-		if err := rows.Scan(&reqID, &l.ID, &l.LineNo, &l.ItemID, &l.Description, &l.Qty, &l.UOM, &l.EstUnitPrice); err != nil {
+		if err := rows.Scan(&reqID, &l.ID, &l.LineNo, &l.ItemID, &l.Description, &l.Qty, &l.UOM, &l.EstUnitPrice, &l.Service); err != nil {
 			return err
 		}
 		l.EstTotal = math.Round(l.Qty*l.EstUnitPrice*100) / 100
@@ -146,7 +148,7 @@ func attachRequisitionLines(ctx context.Context, q querier, rs []*models.Requisi
 // none), for an RFQ raised without lines of its own.
 func requisitionRfqLines(ctx context.Context, tx pgx.Tx, reqID string) ([]RfqLineInput, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT COALESCE(item_id::text, ''), description, qty::float8, uom
+		SELECT COALESCE(item_id::text, ''), description, qty::float8, uom, service
 		FROM requisition_lines WHERE requisition_id::text = $1 ORDER BY line_no`, reqID)
 	if err != nil {
 		return nil, err
@@ -155,7 +157,7 @@ func requisitionRfqLines(ctx context.Context, tx pgx.Tx, reqID string) ([]RfqLin
 	var out []RfqLineInput
 	for rows.Next() {
 		var l RfqLineInput
-		if err := rows.Scan(&l.ItemID, &l.Description, &l.Qty, &l.UOM); err != nil {
+		if err := rows.Scan(&l.ItemID, &l.Description, &l.Qty, &l.UOM, &l.Service); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
@@ -167,7 +169,7 @@ func requisitionRfqLines(ctx context.Context, tx pgx.Tx, reqID string) ([]RfqLin
 // that sends the lines back unchanged is not taken for an edit.
 func sameRequisitionLines(ctx context.Context, tx pgx.Tx, reqID string, lines []RequisitionLineInput) (bool, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT COALESCE(item_id::text, ''), description, qty::float8, uom, est_unit_price::float8
+		SELECT COALESCE(item_id::text, ''), description, qty::float8, uom, est_unit_price::float8, service
 		FROM requisition_lines WHERE requisition_id = $1::uuid ORDER BY line_no`, reqID)
 	if err != nil {
 		return false, err
@@ -177,7 +179,8 @@ func sameRequisitionLines(ctx context.Context, tx pgx.Tx, reqID string, lines []
 	for rows.Next() {
 		var item, desc, uom string
 		var qty, price float64
-		if err := rows.Scan(&item, &desc, &qty, &uom, &price); err != nil {
+		var service bool
+		if err := rows.Scan(&item, &desc, &qty, &uom, &price, &service); err != nil {
 			return false, err
 		}
 		if i >= len(lines) {
@@ -185,7 +188,7 @@ func sameRequisitionLines(ctx context.Context, tx pgx.Tx, reqID string, lines []
 		}
 		l := lines[i]
 		i++
-		if strings.TrimSpace(l.ItemID) != item || l.Qty != qty || l.EstUnitPrice != price {
+		if strings.TrimSpace(l.ItemID) != item || l.Qty != qty || l.EstUnitPrice != price || (l.Service && item == "") != service {
 			return false, nil
 		}
 		// A blank description or unit was filled from the item on save.
