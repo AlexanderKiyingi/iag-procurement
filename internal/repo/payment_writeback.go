@@ -174,6 +174,11 @@ func (p *Procurement) RecordVendorPayment(ctx context.Context, in VendorPayment)
 			return err
 		}
 	}
+	if status == "Paid" {
+		if err := p.queueInvoiceMessage(ctx, tx, inv.id, MsgInvoicePaid, "", "finance"); err != nil {
+			return err
+		}
+	}
 	if err := p.auditTx(ctx, tx, "finance", "payment", inv.id,
 		fmt.Sprintf("vendor payment %s of %.2f %s settled in finance (paid %.2f of %.2f: %s)",
 			paymentRef, amount, currency, paid, inv.amount, status)); err != nil {

@@ -166,14 +166,14 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 
 	linesByPO := map[string][]models.PoLine{}
 	{
-		rows, err := s.pool.Query(ctx, `SELECT po_id, id, COALESCE(item_id::text, ''), description, uom, work_order_num, qty, unit_price, received_qty FROM po_lines ORDER BY po_id, id`)
+		rows, err := s.pool.Query(ctx, `SELECT po_id, id, COALESCE(item_id::text, ''), description, uom, work_order_num, qty, unit_price, received_qty, closed_qty FROM po_lines ORDER BY po_id, id`)
 		if err != nil {
 			return nil, fmt.Errorf("po_lines: %w", err)
 		}
 		for rows.Next() {
 			var poID string
 			var ln models.PoLine
-			if err := rows.Scan(&poID, &ln.ID, &ln.ItemID, &ln.Description, &ln.UOM, &ln.WorkOrderNum, &ln.Qty, &ln.Price, &ln.ReceivedQty); err != nil {
+			if err := rows.Scan(&poID, &ln.ID, &ln.ItemID, &ln.Description, &ln.UOM, &ln.WorkOrderNum, &ln.Qty, &ln.Price, &ln.ReceivedQty, &ln.ClosedQty); err != nil {
 				rows.Close()
 				return nil, err
 			}

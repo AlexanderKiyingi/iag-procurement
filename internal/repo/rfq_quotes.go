@@ -965,6 +965,14 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 		WHERE id::text = $1`, st.id, win.VendorID, now, justification, win.ID); err != nil {
 		return nil, err
 	}
+	if err := p.queueTenderDecided(ctx, tx, st.id, win.VendorID, auditUser); err != nil {
+		return nil, err
+	}
+	if status == "Approved" {
+		if err := p.queueOrderApproved(ctx, tx, poID, auditUser); err != nil {
+			return nil, err
+		}
+	}
 	// Advance the source requisition to Ordered, mirroring CreatePurchaseOrder.
 	if st.requisitionID != nil && strings.TrimSpace(*st.requisitionID) != "" {
 		if _, err := tx.Exec(ctx, `UPDATE requisitions SET status = 'Ordered' WHERE id::text = $1`, *st.requisitionID); err != nil {

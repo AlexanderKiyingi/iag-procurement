@@ -220,6 +220,9 @@ func (p *Procurement) ApprovePurchaseOrder(ctx context.Context, poID, actor stri
 			return nil, nil, err
 		}
 		detail += " (purchase order fully approved)"
+		if err := p.queueOrderApproved(ctx, tx, poID, actor); err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := p.auditTx(ctx, tx, actor, "approve", poID, detail); err != nil {
 		return nil, nil, err

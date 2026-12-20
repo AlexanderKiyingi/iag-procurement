@@ -280,6 +280,9 @@ func (p *Procurement) CreateRfq(ctx context.Context, in RfqInput, auditUser stri
 	if err := p.auditTx(ctx, tx, auditUser, "create", id, fmt.Sprintf("invited=%d sealed=%v", len(invited), sealed)); err != nil {
 		return nil, err
 	}
+	if err := p.queueTenderInvites(ctx, tx, id, invited, auditUser); err != nil {
+		return nil, err
+	}
 	out, err := readRfq(ctx, tx, id)
 	if err != nil {
 		return nil, err
