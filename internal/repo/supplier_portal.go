@@ -132,6 +132,7 @@ type SupplierInvoiceInput struct {
 	InvoiceNo   string
 	Amount      float64
 	VatAmount   float64
+	EfrisNumber string
 	Currency    string
 	InvoiceDate *time.Time
 	DueDate     *time.Time
@@ -198,10 +199,10 @@ func (p *Procurement) SubmitSupplierInvoice(ctx context.Context, vendorID string
 	var id string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO invoices (invoice_no, vendor_id, po_id, amount, currency, status, match_status, invoice_date, due_date,
-		                      vat_amount, submitted_via, supplier_note)
-		VALUES ($1,$2,$3,$4,$5,$6,'',$7,$8,$9,'portal',$10) RETURNING id`,
+		                      vat_amount, submitted_via, supplier_note, efris_number)
+		VALUES ($1,$2,$3,$4,$5,$6,'',$7,$8,$9,'portal',$10,$11) RETURNING id`,
 		in.InvoiceNo, strings.TrimSpace(vendorID), in.PoID, in.Amount, currency, SupplierSubmittedStatus, idate, in.DueDate,
-		in.VatAmount, strings.TrimSpace(in.Note)).Scan(&id); err != nil {
+		in.VatAmount, strings.TrimSpace(in.Note), strings.TrimSpace(in.EfrisNumber)).Scan(&id); err != nil {
 		return nil, err
 	}
 	m, err := p.rematchInvoice(ctx, tx, id)

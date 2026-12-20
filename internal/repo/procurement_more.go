@@ -461,6 +461,8 @@ type InvoiceTax struct {
 	Quantity  *float64
 	VatAmount float64
 	TaxCode   string
+	// EfrisNumber is the supplier's EFRIS fiscal document number.
+	EfrisNumber string
 }
 
 // CreateInvoice inserts an AP invoice row and audit trail entry, and runs the
@@ -520,10 +522,10 @@ func (p *Procurement) CreateInvoice(ctx context.Context, vendorID string, poID *
 	var id string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO invoices (invoice_no, vendor_id, po_id, amount, currency, status, match_status, invoice_date, variance_resolution, due_date,
-		                      quantity, vat_amount, tax_code, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,'',$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+		                      quantity, vat_amount, tax_code, created_by, efris_number)
+		VALUES ($1,$2,$3,$4,$5,$6,'',$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
 		invNo, vendorID, poID, amount, currency, status, idate, strings.TrimSpace(varianceResolution), dueDate,
-		tax.Quantity, tax.VatAmount, strings.TrimSpace(tax.TaxCode), strings.TrimSpace(auditUser),
+		tax.Quantity, tax.VatAmount, strings.TrimSpace(tax.TaxCode), strings.TrimSpace(auditUser), strings.TrimSpace(tax.EfrisNumber),
 	).Scan(&id); err != nil {
 		return nil, err
 	}
