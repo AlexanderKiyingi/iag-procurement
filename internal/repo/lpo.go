@@ -369,9 +369,9 @@ func (p *Procurement) issueOrder(ctx context.Context, tx pgx.Tx, poID string, is
 	is := orderIssue{vendorID: vendorID, doc: d}
 	err = tx.QueryRow(ctx, `
 		INSERT INTO purchase_order_issues (po_id, revision, vendor_id, document, issued_at, issued_by)
-		SELECT $1::uuid, GREATEST(
-		         (SELECT COALESCE(max(revision), 0) FROM purchase_order_issues WHERE po_id = $1::uuid),
-		         (SELECT count(*) FROM audit_entries WHERE target = $1 AND action = 'update' AND detail LIKE '%sent back for approval%')
+		SELECT $1::text::uuid, GREATEST(
+		         (SELECT COALESCE(max(revision), 0) FROM purchase_order_issues WHERE po_id = $1::text::uuid),
+		         (SELECT count(*) FROM audit_entries WHERE target = $1::text AND action = 'update' AND detail LIKE '%sent back for approval%')
 		       ) + 1, $2::uuid, $3::jsonb, $4, $5
 		RETURNING id, revision, issued_at`, poID, vendorID, string(raw), issued, auditName(by)).Scan(&is.id, &is.revision, &is.issuedAt)
 	return &is, err
