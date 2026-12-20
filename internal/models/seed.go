@@ -346,6 +346,10 @@ type Invoice struct {
 	SubmittedVia string `json:"submittedVia"`
 	SupplierNote string `json:"supplierNote"`
 	ReviewNote   string `json:"reviewNote"`
+	// PossibleDuplicateOf names other invoices from this supplier with the same
+	// amount, currency and date. Set on the create and edit responses only: a
+	// prompt to check, not a refusal.
+	PossibleDuplicateOf []string `json:"possibleDuplicateOf,omitempty"`
 }
 
 type Contract struct {
