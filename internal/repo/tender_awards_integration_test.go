@@ -612,15 +612,9 @@ func TestServiceIsTenderedAndOrdered(t *testing.T) {
 		}
 	}
 
-	r, err := p.CreateRfq(ctx, RfqInput{Title: "Unlinked", Invited: f.vendors[:2], Sealed: &unsealed, Lines: []RfqLineInput{{Description: "Ladder", Qty: 1}}}, "buyer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	q, err := p.CreateRfqQuote(ctx, r.ID, QuoteInput{VendorID: f.vendors[0], Currency: "UGX", Lines: []QuoteLineInput{{RfqLineID: r.Lines[0].ID, UnitPrice: 9}}}, "buyer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.AwardRfq(ctx, r.ID, q.ID, "", "only offer we had", "", nil, "buyer"); !errors.Is(err, ErrInvalidArgument) {
-		t.Fatalf("unlinked goods: %v", err)
+	// A tender with no request behind it is refused when it is raised, so no
+	// award can create an order nobody asked for.
+	if _, err := p.CreateRfq(ctx, RfqInput{Title: "Unlinked", Invited: f.vendors[:2], Sealed: &unsealed, Lines: []RfqLineInput{{Description: "Ladder", Qty: 1}}}, "buyer"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("unlinked tender: %v", err)
 	}
 }

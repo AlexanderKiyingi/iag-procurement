@@ -146,6 +146,18 @@ func TestSupplierMessages(t *testing.T) {
 		}
 	})
 
+	t.Run("with no email service connected, the log says nothing was sent", func(t *testing.T) {
+		mf.on(MsgTenderInvited)
+		rfq := mf.tender(t, []string{a}, &due, false)
+		unconnected := notifications.NewService(notifications.NewStore(p.pool), notifyclient.Noop{})
+		if n, err := unconnected.DispatchSupplierMessages(ctx, 50); err != nil || n != 0 {
+			t.Fatalf("%d %v", n, err)
+		}
+		if n := mf.count(t, "subject_id = $1 AND status = 'skipped' AND last_error LIKE '%not connected%' AND sent_at IS NULL", rfq.ID); n != 1 {
+			t.Fatalf("%d marked not sent", n)
+		}
+	})
+
 	t.Run("an invitation is queued with the tender, then sent after commit; the dedupe holds", func(t *testing.T) {
 		mf.on(MsgTenderInvited, MsgTenderDeadline, MsgTenderDecided, MsgTenderClosing)
 		rfq := mf.tender(t, []string{a, b}, &due, false)
