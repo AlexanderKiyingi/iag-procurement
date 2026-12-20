@@ -112,6 +112,9 @@ func (c *Client) Dispatch(ctx context.Context, req DispatchRequest) (*DispatchRe
 // intent without needing the auth + notifications services running.
 type Noop struct{}
 
+// StatusNoop marks a request that was only logged: nothing was sent.
+const StatusNoop = "noop"
+
 func (Noop) Dispatch(ctx context.Context, req DispatchRequest) (*DispatchResult, error) {
 	slog.InfoContext(ctx, "notifyclient: noop dispatch",
 		"channel", req.Channel,
@@ -119,5 +122,5 @@ func (Noop) Dispatch(ctx context.Context, req DispatchRequest) (*DispatchResult,
 		"templateId", req.TemplateID,
 		"eventId", req.EventID,
 	)
-	return &DispatchResult{Status: "noop"}, nil
+	return &DispatchResult{Status: StatusNoop}, nil
 }

@@ -151,13 +151,25 @@ func (s *Service) DispatchSupplierMessages(ctx context.Context, limit int) (int,
 		}
 		eventID := "procurement.supplier_message." + strconv.FormatInt(m.ID, 10)
 		var failures []string
+		unconnected := false
 		for _, to := range recipients {
-			if _, err := s.notify.Dispatch(ctx, notifyclient.DispatchRequest{
+			res, err := s.notify.Dispatch(ctx, notifyclient.DispatchRequest{
 				Channel: "email", Recipient: to, TemplateID: "procurement.alert",
 				Variables: map[string]string{"Title": m.Title, "Body": body}, EventID: eventID,
-			}); err != nil {
+			})
+			if err != nil {
 				failures = append(failures, fmt.Sprintf("%s: %v", to, err))
+			} else if res != nil && res.Status == notifyclient.StatusNoop {
+				unconnected = true
 			}
+		}
+		// Without a notifications service nothing left the building: the log a
+		// buyer reads must not say the supplier was told.
+		if unconnected {
+			if err := s.store.finishSupplierMessage(ctx, m.ID, "skipped", nil, "email is not connected, so nothing was sent"); err != nil {
+				return sent, err
+			}
+			continue
 		}
 		if len(failures) == 0 {
 			if err := s.store.finishSupplierMessage(ctx, m.ID, "sent", recipients, ""); err != nil {
