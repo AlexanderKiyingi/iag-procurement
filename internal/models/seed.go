@@ -352,6 +352,10 @@ type Invoice struct {
 	CurrencyMismatch bool    `json:"currencyMismatch"`
 	ApprovedAt       string  `json:"approvedAt,omitempty"`
 	ApprovedBy       string  `json:"approvedBy,omitempty"`
+	// EnteredBy is who recorded the invoice, or for a supplier's portal invoice
+	// the buyer who accepted it. They cannot approve it (migration 058). Empty
+	// when not known.
+	EnteredBy string `json:"enteredBy,omitempty"`
 	// Migration 047. SubmittedVia is "portal" for an invoice the supplier
 	// submitted (status "Submitted by Supplier" until a buyer accepts or
 	// rejects it), else "buyer". ReviewNote is the buyer's reason on reject.

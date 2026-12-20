@@ -514,10 +514,10 @@ func (p *Procurement) CreateInvoice(ctx context.Context, vendorID string, poID *
 	var id string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO invoices (invoice_no, vendor_id, po_id, amount, currency, status, match_status, invoice_date, variance_resolution, due_date,
-		                      quantity, vat_amount, tax_code)
-		VALUES ($1,$2,$3,$4,$5,$6,'',$7,$8,$9,$10,$11,$12) RETURNING id`,
+		                      quantity, vat_amount, tax_code, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6,'',$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
 		invNo, vendorID, poID, amount, currency, status, idate, strings.TrimSpace(varianceResolution), dueDate,
-		tax.Quantity, tax.VatAmount, strings.TrimSpace(tax.TaxCode),
+		tax.Quantity, tax.VatAmount, strings.TrimSpace(tax.TaxCode), strings.TrimSpace(auditUser),
 	).Scan(&id); err != nil {
 		return nil, err
 	}
@@ -585,6 +585,9 @@ func (p *Procurement) ApproveInvoice(ctx context.Context, id, auditUser string) 
 	}
 	if invoiceBooked(status) {
 		return nil, fmt.Errorf("%w: invoice %s is already %s", ErrConflict, id, status)
+	}
+	if err := assertNotEnteredBy(ctx, tx, id, auditUser); err != nil {
+		return nil, err
 	}
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "rejected", "cancelled", "canceled", "void":
