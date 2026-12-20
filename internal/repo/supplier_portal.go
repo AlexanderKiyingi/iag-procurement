@@ -175,14 +175,9 @@ func (p *Procurement) SubmitSupplierInvoice(ctx context.Context, vendorID string
 	if c := strings.TrimSpace(in.Currency); c != "" && currencyOrBase(c) != currency {
 		return nil, fmt.Errorf("%w: invoice in the order's currency (%s)", ErrInvalidArgument, currency)
 	}
-	var dup bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM invoices WHERE vendor_id::text = $1 AND lower(invoice_no) = lower($2)
-		                 AND lower(status) NOT IN `+invoiceClosedSQL+`)`,
-		strings.TrimSpace(vendorID), in.InvoiceNo).Scan(&dup); err != nil {
+	if _, _, found, err := findInvoiceNo(ctx, tx, vendorID, in.InvoiceNo, "", false); err != nil {
 		return nil, err
-	}
-	if dup {
+	} else if found {
 		return nil, fmt.Errorf("%w: invoice %s is already with us", ErrConflict, in.InvoiceNo)
 	}
 	var invoiced float64

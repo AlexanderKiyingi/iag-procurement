@@ -46,11 +46,21 @@ func (p *Procurement) SetApprovalThreshold(v float64) { p.approvalThreshold = v 
 
 // poInitialStatus returns the status a newly created PO of the given total
 // should take under the configured approval threshold.
-func (p *Procurement) poInitialStatus(total float64) string {
-	if p.approvalThreshold > 0 && total < p.approvalThreshold {
-		return "Approved"
+//
+// The threshold is in base currency, so a foreign total is converted first;
+// with no rate on file the PO waits for approval.
+func (p *Procurement) poInitialStatus(ctx context.Context, tx pgx.Tx, total float64, currency string) (string, error) {
+	if p.approvalThreshold <= 0 {
+		return "Pending Approval", nil
 	}
-	return "Pending Approval"
+	rate, ok, err := p.lookupFXRateToBase(ctx, tx, currency)
+	if err != nil {
+		return "", err
+	}
+	if ok && moneyFloat(toBaseAmount(money(total), rate)) < p.approvalThreshold {
+		return "Approved", nil
+	}
+	return "Pending Approval", nil
 }
 
 func NewProcurement(pool *pgxpool.Pool) *Procurement {
@@ -184,13 +194,16 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 
 	now := docNow().UTC()
 	createdDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	status := p.poInitialStatus(total)
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	status, err := p.poInitialStatus(ctx, tx, total, currency)
+	if err != nil {
+		return nil, err
+	}
 
 	if suspended, err := supplierSuspended(ctx, tx, vendorID); err != nil {
 		return nil, err

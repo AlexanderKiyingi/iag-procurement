@@ -511,6 +511,12 @@ func (p *Procurement) CreateInvoice(ctx context.Context, vendorID string, poID *
 	}
 	currency = currencyOrBase(currency)
 
+	if invoiceNo != nil {
+		if err := assertInvoiceNoFree(ctx, tx, vendorID, *invoiceNo, ""); err != nil {
+			return nil, err
+		}
+	}
+
 	var id string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO invoices (invoice_no, vendor_id, po_id, amount, currency, status, match_status, invoice_date, variance_resolution, due_date,
@@ -537,6 +543,9 @@ func (p *Procurement) CreateInvoice(ctx context.Context, vendorID string, poID *
 	}
 	out, err := scanInvoice(tx.QueryRow(ctx, `SELECT `+invoiceSelectCols+` FROM invoices WHERE id = $1`, id))
 	if err != nil {
+		return nil, err
+	}
+	if out.PossibleDuplicateOf, err = possibleDuplicates(ctx, tx, id); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -574,9 +583,9 @@ func (p *Procurement) ApproveInvoice(ctx context.Context, id, auditUser string) 
 	}
 	defer tx.Rollback(ctx)
 
-	var status, varianceResolution string
-	err = tx.QueryRow(ctx, `SELECT status, variance_resolution FROM invoices WHERE id::text = $1 FOR UPDATE`, id).
-		Scan(&status, &varianceResolution)
+	var status, varianceResolution, vendorID, invoiceNo string
+	err = tx.QueryRow(ctx, `SELECT status, variance_resolution, vendor_id::text, COALESCE(invoice_no, '') FROM invoices WHERE id::text = $1 FOR UPDATE`, id).
+		Scan(&status, &varianceResolution, &vendorID, &invoiceNo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -594,6 +603,14 @@ func (p *Procurement) ApproveInvoice(ctx context.Context, id, auditUser string) 
 		return nil, fmt.Errorf("%w: invoice %s is %s", ErrConflict, id, status)
 	case strings.ToLower(SupplierSubmittedStatus):
 		return nil, fmt.Errorf("%w: accept the supplier's invoice before approving it", ErrConflict)
+	}
+
+	// Covers copies recorded before numbers were checked: the first one
+	// approved wins, and the other can only be rejected.
+	if no, st, found, err := findInvoiceNo(ctx, tx, vendorID, invoiceNo, id, true); err != nil {
+		return nil, err
+	} else if found {
+		return nil, fmt.Errorf("%w: this supplier's invoice %s is already %s; reject this copy", ErrConflict, no, strings.ToLower(strings.TrimSpace(st)))
 	}
 
 	m, err := p.rematchInvoice(ctx, tx, id)
