@@ -116,11 +116,9 @@ func (a *API) Mount(r *gin.Engine) {
 			sec.POST("/attachments", a.postAttachment)
 			sec.GET("/attachments", a.listAttachments)
 			sec.GET("/attachments/:id/url", a.getAttachmentURL)
-			// Delete sits behind the same authentication as create rather than
-			// a permission of its own. A new permission code would fail closed
-			// on every existing deployment until someone granted it, which for
-			// a verb whose siblings are ungated would read as a broken feature
-			// rather than a policy.
+			// What the caller may do is decided per record in the handlers
+			// (attachment_access.go): the permission depends on the kind of
+			// record, which is only known from the body, query or row.
 			sec.DELETE("/attachments/:id", a.deleteAttachment)
 
 			data := sec.Group("")

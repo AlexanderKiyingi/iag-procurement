@@ -76,6 +76,12 @@ func (a *API) postAttachment(c *gin.Context) {
 	if req.OwnerType == "" {
 		req.OwnerType = "invoice"
 	}
+	if !a.canWriteAttachments(c, req.OwnerType, req.OwnerRef) {
+		// Same answer whether or not the record exists, so ids can't be probed.
+		c.JSON(http.StatusForbidden, gin.H{"error": gin.H{
+			"code": "FORBIDDEN", "message": "you may not add files to this record"}})
+		return
+	}
 	a.createAttachment(c, req)
 }
 
@@ -125,7 +131,12 @@ func (a *API) listAttachments(c *gin.Context) {
 	// are both addressed by an id the caller chose - so a client that knows
 	// which kind it is asking about should be able to say so rather than
 	// filtering the other kind out on the far side.
-	a.writeAttachmentList(c, ref, strings.TrimSpace(c.Query("ownerType")))
+	ownerType := strings.TrimSpace(c.Query("ownerType"))
+	if !a.canReadAttachments(c, ownerType, ref) {
+		attachmentNotFound(c)
+		return
+	}
+	a.writeAttachmentList(c, ref, ownerType)
 }
 
 // writeAttachmentList answers with the attachments of one owner reference.
@@ -167,7 +178,9 @@ func (a *API) getAttachmentURL(c *gin.Context) {
 			"code": "STORAGE_UNCONFIGURED", "message": "object storage is not configured"}})
 		return
 	}
-	a.writeAttachmentURL(c, c.Param("id"), nil)
+	a.writeAttachmentURL(c, c.Param("id"), func(ownerType, ownerRef string) bool {
+		return a.canReadAttachments(c, ownerType, ownerRef)
+	})
 }
 
 // writeAttachmentURL answers with a download URL for one attachment. allow,
@@ -216,13 +229,22 @@ func (a *API) deleteAttachment(c *gin.Context) {
 		return
 	}
 	id := strings.TrimSpace(c.Param("id"))
-	var key string
+	var key, ownerType, ownerRef string
 	err := a.pool.QueryRow(c.Request.Context(), `
-		SELECT coalesce(storage_key,'') FROM public.attachments
-		 WHERE id = $1 AND owner_service = 'procurement'`, id).Scan(&key)
+		SELECT coalesce(storage_key,''), owner_type, owner_ref FROM public.attachments
+		 WHERE id = $1 AND owner_service = 'procurement'`, id).Scan(&key, &ownerType, &ownerRef)
+	if err != nil || !a.canWriteAttachments(c, ownerType, ownerRef) {
+		attachmentNotFound(c)
+		return
+	}
+	settled, err := a.attachmentSettled(c, ownerType, ownerRef)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": gin.H{
-			"code": "NOT_FOUND", "message": "attachment not found"}})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "DB_ERROR", "message": err.Error()}})
+		return
+	}
+	if settled {
+		c.JSON(http.StatusConflict, gin.H{"error": gin.H{
+			"code": "RECORD_SETTLED", "message": "this record is already approved, so its files can no longer be removed"}})
 		return
 	}
 	if key != "" {
