@@ -600,6 +600,9 @@ func (p *Procurement) ApproveInvoice(ctx context.Context, id, auditUser string) 
 	if invoiceBooked(status) {
 		return nil, fmt.Errorf("%w: invoice %s is already %s", ErrConflict, id, status)
 	}
+	if auditUser, err = p.standInActor(ctx, tx, auditUser); err != nil {
+		return nil, err
+	}
 	if err := assertNotEnteredBy(ctx, tx, id, auditUser); err != nil {
 		return nil, err
 	}

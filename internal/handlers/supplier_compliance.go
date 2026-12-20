@@ -33,6 +33,14 @@ func (a *API) registerSupplierRoutes(data, mut *gin.RouterGroup) {
 	// Resend checks the right to change the kind of record the message is about.
 	mut.POST("/supplier-messages/:id/resend", a.resendSupplierMessage)
 	mut.PUT("/admin/supplier-settings", middleware.RequirePermission(rbac.ManageSupplierSettings), a.putSupplierSettings)
+
+	// Stand-ins and waiting approvals (plan 4.4). Naming a stand-in lends no
+	// permission; the signing code checks it, so any signed-in person may use these.
+	data.GET("/approvals/stand-ins", a.listStandIns)
+	data.GET("/approvals/waiting", a.listWaitingApprovals)
+	data.GET("/approvals/reminders", a.listApprovalReminders)
+	mut.POST("/approvals/stand-ins", a.postStandIn)
+	mut.POST("/approvals/stand-ins/:id/revoke", a.revokeStandIn)
 }
 
 func (a *API) procurementReady(c *gin.Context) bool {

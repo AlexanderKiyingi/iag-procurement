@@ -102,6 +102,7 @@ func (a *API) Mount(r *gin.Engine) {
 		} else {
 			sec.Use(a.platformAuth.RequireAuth())
 		}
+		sec.Use(actingForMiddleware())
 		{
 			sec.GET("/auth/me", a.getMe)
 

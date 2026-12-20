@@ -160,6 +160,7 @@ func migrationFiles() []string {
 		"062_tenders.sql",
 		"063_supplier_compliance.sql",
 		"064_supplier_messages.sql",
+		"065_approval_stand_ins.sql",
 		"066_service_lines.sql",
 	}
 }

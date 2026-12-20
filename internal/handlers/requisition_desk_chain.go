@@ -28,6 +28,11 @@ import (
 // holds it rather than by anything procurement stores.
 func deskActor(c *gin.Context) approvalchain.Actor {
 	a := approvalchain.Actor{ID: authActorEmail(c)}
+	// Signing for someone: the step records "x for y"; the repo checks the
+	// stand-in record and both people against the segregation rules.
+	if y := repo.ActingForFrom(c.Request.Context()); y != "" {
+		a.ID += " for " + y
+	}
 	if claims, ok := middleware.PlatformClaims(c); ok && claims != nil {
 		a.Roles = append(a.Roles, claims.Roles...)
 		if len(claims.Roles) == 0 {
