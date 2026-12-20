@@ -46,6 +46,7 @@ type postPurchaseOrderBody struct {
 	// CMContractID (optional) names a contract-management contract directly.
 	ContractID   string `json:"contractId"`
 	CMContractID string `json:"cmContractId"`
+	poDeliveryFields
 	// ContractOverrideReason goes with the permission to pass a contract's
 	// price or value limit; see overrideContext.
 	ContractOverrideReason string `json:"contractOverrideReason"`
@@ -321,7 +322,7 @@ func (a *API) postPurchaseOrder(c *gin.Context) {
 		ex,
 		body.Items,
 		authActorEmail(c),
-		repo.POContractLink{ContractID: body.ContractID, CMContractID: body.CMContractID},
+		repo.POContractLink{ContractID: body.ContractID, CMContractID: body.CMContractID, Delivery: body.delivery()},
 	)
 	if err != nil && strings.Contains(err.Error(), "at least one line") {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})

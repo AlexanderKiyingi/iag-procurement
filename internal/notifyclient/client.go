@@ -26,6 +26,15 @@ type DispatchRequest struct {
 	EventID       string            `json:"eventId,omitempty"`
 	CorrelationID string            `json:"correlationId,omitempty"`
 	CausationID   string            `json:"causationId,omitempty"`
+	Attachments   []Attachment      `json:"attachments,omitempty"`
+}
+
+// Attachment is a file an email carries. The central service takes up to 8 MiB
+// a file.
+type Attachment struct {
+	Filename    string `json:"filename"`
+	ContentType string `json:"contentType,omitempty"`
+	Content     []byte `json:"content"` // base64 on the wire
 }
 
 // DispatchResult mirrors the central service's response. Fields that are
@@ -123,4 +132,18 @@ func (Noop) Dispatch(ctx context.Context, req DispatchRequest) (*DispatchResult,
 		"eventId", req.EventID,
 	)
 	return &DispatchResult{Status: StatusNoop}, nil
+}
+
+// SplitAddresses reads a supplier's email field, which may hold several.
+func SplitAddresses(raw string) []string {
+	out, seen := []string{}, map[string]bool{}
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ';' }) {
+		a := strings.TrimSpace(part)
+		if a == "" || !strings.Contains(a, "@") || seen[strings.ToLower(a)] {
+			continue
+		}
+		seen[strings.ToLower(a)] = true
+		out = append(out, a)
+	}
+	return out
 }

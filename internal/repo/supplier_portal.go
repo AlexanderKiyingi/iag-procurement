@@ -88,7 +88,7 @@ func portalAudit(ctx context.Context, tx pgx.Tx, actor, action, target, detail s
 // accept, or decline with a reason. The answer is final; sending the same
 // answer again is a no-op, a different one is a conflict (the buyer talks to
 // the supplier and re-issues or cancels the order).
-func (p *Procurement) AcknowledgePO(ctx context.Context, vendorID, poID string, accept bool, note, actor string) (*models.Po, error) {
+func (p *Procurement) AcknowledgePO(ctx context.Context, vendorID, poID string, accept bool, note, actor string) (*PortalAnswer, error) {
 	note = strings.TrimSpace(note)
 	answer := AckAccepted
 	if !accept {
@@ -110,7 +110,7 @@ func (p *Procurement) AcknowledgePO(ctx context.Context, vendorID, poID string, 
 		if err := tx.Commit(ctx); err != nil {
 			return nil, err
 		}
-		return p.GetPurchaseOrder(ctx, poID)
+		return p.portalAnswer(ctx, poID)
 	}
 	if po.ackStatus != "" {
 		return nil, fmt.Errorf("%w: this order was already %s", ErrConflict, strings.ToLower(po.ackStatus))
@@ -133,7 +133,26 @@ func (p *Procurement) AcknowledgePO(ctx context.Context, vendorID, poID string, 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return p.GetPurchaseOrder(ctx, poID)
+	return p.portalAnswer(ctx, poID)
+}
+
+// PortalAnswer is what a supplier gets back after answering an order: the
+// answer, and nothing from our side of the record (budget, request, approvers).
+type PortalAnswer struct {
+	ID        string `json:"id"`
+	DocNo     string `json:"docNo"`
+	Status    string `json:"status"`
+	AckStatus string `json:"ackStatus"`
+	AckNote   string `json:"ackNote"`
+	AckAt     string `json:"ackAt"`
+}
+
+func (p *Procurement) portalAnswer(ctx context.Context, poID string) (*PortalAnswer, error) {
+	po, err := p.GetPurchaseOrder(ctx, poID)
+	if err != nil {
+		return nil, err
+	}
+	return &PortalAnswer{ID: po.ID, DocNo: po.DocNo, Status: po.Status, AckStatus: po.AckStatus, AckNote: po.AckNote, AckAt: po.AckAt}, nil
 }
 
 // SupplierInvoiceInput is an invoice a supplier submits through the portal.

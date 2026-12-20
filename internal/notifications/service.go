@@ -23,6 +23,20 @@ import (
 type Service struct {
 	store  *Store
 	notify notifyclient.Dispatcher
+	// orderFile makes the order document a supplier email names (issue_id).
+	orderFile func(ctx context.Context, issueID int64) (filename string, pdf []byte, err error)
+}
+
+// SetOrderFile says where order documents come from.
+func (s *Service) SetOrderFile(f func(ctx context.Context, issueID int64) (string, []byte, error)) {
+	s.orderFile = f
+}
+
+// EmailConnected reports whether an email can leave at all. Without it the
+// dispatcher only writes to the log.
+func (s *Service) EmailConnected() bool {
+	_, noop := s.notify.(notifyclient.Noop)
+	return !noop
 }
 
 func NewService(store *Store, notify notifyclient.Dispatcher) *Service {

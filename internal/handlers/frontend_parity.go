@@ -39,10 +39,21 @@ func (f requisitionAssignmentFields) toRepo() (repo.RequisitionAssignment, error
 type poPaymentTermsFields struct {
 	PaymentTerms  *string `json:"paymentTerms"`
 	PaymentMethod *string `json:"paymentMethod"`
+	poDeliveryFields
+}
+
+type poDeliveryFields struct {
+	DeliveryAddress *string `json:"deliveryAddress"`
+	DeliveryContact *string `json:"deliveryContact"`
+	DeliveryPhone   *string `json:"deliveryPhone"`
+}
+
+func (f poDeliveryFields) delivery() repo.PODelivery {
+	return repo.PODelivery{Address: f.DeliveryAddress, Contact: f.DeliveryContact, Phone: f.DeliveryPhone}
 }
 
 func (f poPaymentTermsFields) toRepo() repo.POPaymentTerms {
-	return repo.POPaymentTerms{Terms: f.PaymentTerms, Method: f.PaymentMethod}
+	return repo.POPaymentTerms{Terms: f.PaymentTerms, Method: f.PaymentMethod, Delivery: f.delivery()}
 }
 
 // kampala is the platform's business timezone (EAT, UTC+3, no DST).

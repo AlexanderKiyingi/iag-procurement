@@ -30,6 +30,7 @@ const (
 	MsgOrderApproved  = "order_approved"
 	MsgOrderChanged   = "order_changed"
 	MsgOrderCancelled = "order_cancelled"
+	MsgOrderLPO       = "order_lpo" // a buyer pressed "Email LPO"
 	MsgInvoiceAccept  = "invoice_accepted"
 	MsgInvoiceReturn  = "invoice_returned"
 	MsgInvoicePaid    = "invoice_paid"
@@ -39,6 +40,8 @@ const (
 type supplierMessageIn struct {
 	Type, VendorID, SubjectType, SubjectID, SubjectRef string
 	Title, Body, DedupeKey, By                         string
+	// IssueID is the issued order document the email carries, 0 for none.
+	IssueID int64
 }
 
 // supplierPortalLink is where the supplier opens the record. SUPPLIER_PORTAL_URL
@@ -71,10 +74,10 @@ func enqueueSupplierMessage(ctx context.Context, tx pgx.Tx, m supplierMessageIn)
 		dedupe = m.DedupeKey
 	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO supplier_messages (message_type, vendor_id, subject_type, subject_id, subject_ref, title, body, dedupe_key, created_by)
-		VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9)
+		INSERT INTO supplier_messages (message_type, vendor_id, subject_type, subject_id, subject_ref, title, body, dedupe_key, created_by, issue_id)
+		VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, NULLIF($10::bigint, 0))
 		ON CONFLICT (dedupe_key) DO NOTHING`,
-		m.Type, m.VendorID, m.SubjectType, m.SubjectID, m.SubjectRef, m.Title, m.Body, dedupe, m.By)
+		m.Type, m.VendorID, m.SubjectType, m.SubjectID, m.SubjectRef, m.Title, m.Body, dedupe, m.By, m.IssueID)
 	return err
 }
 
@@ -213,7 +216,7 @@ func (p *Procurement) queueTenderDecided(ctx context.Context, tx pgx.Tx, rfqID s
 // queueOrderMessage tells the order's supplier it was approved, changed or
 // cancelled. A change or cancellation is only news to a supplier that was told
 // about the approval, so the caller says whether it had been approved.
-func (p *Procurement) queueOrderMessage(ctx context.Context, tx pgx.Tx, poID, typ, dedupe, by string) error {
+func (p *Procurement) queueOrderMessage(ctx context.Context, tx pgx.Tx, poID, typ, dedupe, by string, issueID int64) error {
 	var vendorID, docNo, title string
 	err := tx.QueryRow(ctx, `SELECT vendor_id::text, COALESCE(doc_no,''), title FROM purchase_orders WHERE id::text = $1`, poID).Scan(&vendorID, &docNo, &title)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -227,7 +230,7 @@ func (p *Procurement) queueOrderMessage(ctx context.Context, tx pgx.Tx, poID, ty
 		Type: typ, VendorID: vendorID, SubjectType: "purchase_order", SubjectID: poID, SubjectRef: docNo,
 		Title:     fmt.Sprintf("Order %s %s", docNo, verb),
 		Body:      withLink(fmt.Sprintf("Purchase order %s (%s) %s.", docNo, title, verb), supplierPortalLink("purchase-orders", poID)),
-		DedupeKey: dedupe, By: by})
+		DedupeKey: dedupe, By: by, IssueID: issueID})
 }
 
 // queueOrderApproved runs when an order becomes Approved. The first time that
@@ -235,6 +238,13 @@ func (p *Procurement) queueOrderMessage(ctx context.Context, tx pgx.Tx, poID, ty
 // (UpdatePurchaseOrder) and approved again is "changed", so the supplier hears
 // about the new terms once they are final, not while they are still being signed.
 func (p *Procurement) queueOrderApproved(ctx context.Context, tx pgx.Tx, poID, by string) error {
+	if err := requireDelivery(ctx, tx, poID); err != nil {
+		return err
+	}
+	issue, err := p.issueOrder(ctx, tx, poID, docNow(), by)
+	if err != nil {
+		return err
+	}
 	// From here the order is the supplier's to see (migration 068).
 	if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET issued_vendor_id = vendor_id WHERE id::text = $1`, poID); err != nil {
 		return err
@@ -244,9 +254,9 @@ func (p *Procurement) queueOrderApproved(ctx context.Context, tx pgx.Tx, poID, b
 		return err
 	}
 	if times > 0 {
-		return p.queueOrderMessage(ctx, tx, poID, MsgOrderChanged, fmt.Sprintf("order_changed:%s:%d", poID, times), by)
+		return p.queueOrderMessage(ctx, tx, poID, MsgOrderChanged, fmt.Sprintf("order_changed:%s:%d", poID, times), by, issue.id)
 	}
-	return p.queueOrderMessage(ctx, tx, poID, MsgOrderApproved, "order_approved:"+poID, by)
+	return p.queueOrderMessage(ctx, tx, poID, MsgOrderApproved, "order_approved:"+poID, by, issue.id)
 }
 
 // queueInvoiceMessage tells a supplier what became of an invoice. reason is
@@ -419,8 +429,8 @@ func (p *Procurement) ResendSupplierMessage(ctx context.Context, id int64, by st
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	var typ, status string
-	err = tx.QueryRow(ctx, `SELECT message_type, status FROM supplier_messages WHERE id = $1 FOR UPDATE`, id).Scan(&typ, &status)
+	var typ, status, vendorID, subjectID string
+	err = tx.QueryRow(ctx, `SELECT message_type, status, vendor_id::text, subject_id FROM supplier_messages WHERE id = $1 FOR UPDATE`, id).Scan(&typ, &status, &vendorID, &subjectID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -435,11 +445,31 @@ func (p *Procurement) ResendSupplierMessage(ctx context.Context, id int64, by st
 	if status == "pending" {
 		return nil, fmt.Errorf("%w: this message is still waiting to be sent", ErrConflict)
 	}
+	// An email that carries the order carries the copy in force now, and only
+	// to the supplier who holds the order now.
+	var issueID int64
+	if typ == MsgOrderApproved || typ == MsgOrderChanged || typ == MsgOrderLPO {
+		poID, poStatus, err := lockOrderRef(ctx, tx, subjectID)
+		if err != nil {
+			return nil, err
+		}
+		if !poIssued[poStatus] {
+			return nil, fmt.Errorf("%w: the order is not approved, so it cannot be sent", ErrConflict)
+		}
+		is, err := p.currentIssue(ctx, tx, poID)
+		if err != nil {
+			return nil, err
+		}
+		if !strings.EqualFold(is.vendorID, vendorID) {
+			return nil, fmt.Errorf("%w: the order has moved to another supplier", ErrConflict)
+		}
+		issueID = is.id
+	}
 	var m SupplierMessage
 	err = tx.QueryRow(ctx, `
-		INSERT INTO supplier_messages (message_type, vendor_id, subject_type, subject_id, subject_ref, title, body, created_by, resend_of)
-		SELECT message_type, vendor_id, subject_type, subject_id, subject_ref, title, body, $2, id FROM supplier_messages WHERE id = $1
-		RETURNING id, message_type, title, status, attempts, last_error, created_at, sent_at, resend_of`, id, auditName(by)).
+		INSERT INTO supplier_messages (message_type, vendor_id, subject_type, subject_id, subject_ref, title, body, created_by, resend_of, issue_id)
+		SELECT message_type, vendor_id, subject_type, subject_id, subject_ref, title, body, $2, id, NULLIF($3::bigint, 0) FROM supplier_messages WHERE id = $1
+		RETURNING id, message_type, title, status, attempts, last_error, created_at, sent_at, resend_of`, id, auditName(by), issueID).
 		Scan(&m.ID, &m.Type, &m.Title, &m.Status, &m.Attempts, &m.LastError, &m.CreatedAt, &m.SentAt, &m.ResendOf)
 	if err != nil {
 		return nil, err

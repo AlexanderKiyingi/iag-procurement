@@ -172,6 +172,10 @@ func (p *Procurement) ApprovePurchaseOrder(ctx context.Context, poID, actor stri
 	if actorsOverlap(actor, createdBy) {
 		return nil, nil, fmt.Errorf("%w: creator cannot approve their own purchase order", ErrForbidden)
 	}
+	// Before the first signature, so nobody signs an order that then changes.
+	if err := requireDelivery(ctx, tx, poID); err != nil {
+		return nil, nil, err
+	}
 	base, err := p.poBaseTotal(ctx, tx, poID, total)
 	if err != nil {
 		return nil, nil, err
@@ -204,8 +208,8 @@ func (p *Procurement) ApprovePurchaseOrder(ctx context.Context, poID, actor stri
 			return nil, nil, fmt.Errorf("%w: approving tier %d (%s) requires permission %s", ErrForbidden, next.Tier, next.Label, next.RequiredPerm)
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO purchase_order_approvals (po_id, tier, actor, decision, note)
-			VALUES ($1::uuid, $2, $3, 'approved', $4)`, poID, next.Tier, actor, note); err != nil {
+			INSERT INTO purchase_order_approvals (po_id, tier, actor, decision, note, actor_name)
+			VALUES ($1::uuid, $2, $3, 'approved', $4, $5)`, poID, next.Tier, actor, note, signerName(ctx)); err != nil {
 			return nil, nil, err
 		}
 		done = append(done, next.Tier)

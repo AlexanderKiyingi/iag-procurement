@@ -283,6 +283,7 @@ func (a *API) Mount(r *gin.Engine) {
 			portal.GET("/rfqs", middleware.RequirePermission(rbac.ViewOwnRfq), a.PortalRfqs)
 			portal.GET("/rfqs/:id", middleware.RequirePermission(rbac.ViewOwnRfq), a.PortalRfq)
 			portal.PUT("/rfqs/:id/quote", middleware.RequirePermission(rbac.SubmitOwnQuote), a.PortalPutQuote)
+			portal.GET("/purchase-orders/:id/lpo.pdf", middleware.RequirePermission(rbac.ViewOwnPO), a.PortalLPO)
 			// Supplier self-service (frontend plan D3, migration 047).
 			portal.POST("/purchase-orders/:id/acknowledge", middleware.RequirePermission(rbac.AcknowledgeOwnPO), a.PortalAcknowledgePO)
 			portal.POST("/invoices", middleware.RequirePermission(rbac.SubmitOwnInvoice), a.PortalSubmitInvoice)

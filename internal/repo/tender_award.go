@@ -367,6 +367,9 @@ func (p *Procurement) AwardRfqSplit(ctx context.Context, rfqID string, in SplitA
 		if err := applyPOPaymentTerms(ctx, tx, g.poID, in.Terms); err != nil {
 			return nil, err
 		}
+		if err := fillDefaultDelivery(ctx, tx, g.poID); err != nil {
+			return nil, err
+		}
 		w, err := p.awardContractRules(ctx, tx, g.poID, g.quote.VendorID, cur, g.total, g.lines, createdDay, actor)
 		if err != nil {
 			return nil, err

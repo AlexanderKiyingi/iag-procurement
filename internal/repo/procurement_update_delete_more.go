@@ -976,15 +976,15 @@ func (p *Procurement) UpdatePurchaseOrder(
 	// Load current vendor id (to adjust open_pos if vendor changes), the creator
 	// (segregation-of-duties), and the firm-encumbrance state (to keep committed
 	// in sync on edit/reject). Lock the PO row to serialize with GRN-posting.
-	var curVendor, createdBy, curStatus, poBudgetID, curCurrency, curTerms, curContract, curReq string
+	var curVendor, createdBy, curStatus, poBudgetID, curCurrency, curTerms, curContract, curReq, curAddress string
 	var curTotal, spentRecognized float64
 	var budgetCommitted bool
 	if err := tx.QueryRow(ctx, `
 		SELECT vendor_id, COALESCE(created_by, ''), status, COALESCE(budget_id::text, ''), total, spent_recognized, budget_committed,
-		       COALESCE(currency, ''), COALESCE(payment_terms, ''), COALESCE(contract_id::text, ''), COALESCE(requisition_id::text, '')
+		       COALESCE(currency, ''), COALESCE(payment_terms, ''), COALESCE(contract_id::text, ''), COALESCE(requisition_id::text, ''), delivery_address
 		FROM purchase_orders WHERE id = $1 FOR UPDATE`, id,
 	).Scan(&curVendor, &createdBy, &curStatus, &poBudgetID, &curTotal, &spentRecognized, &budgetCommitted,
-		&curCurrency, &curTerms, &curContract, &curReq); err != nil {
+		&curCurrency, &curTerms, &curContract, &curReq, &curAddress); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
@@ -1056,6 +1056,16 @@ func (p *Procurement) UpdatePurchaseOrder(
 		// agreed terms is a change the approvers have not seen.
 		change.newTerms = strings.TrimSpace(*t.Terms)
 		change.terms = strings.TrimSpace(curTerms) != "" && change.newTerms != strings.TrimSpace(curTerms)
+	}
+	if a := firstTerms(paymentTerms).Delivery.Address; a != nil {
+		// As with terms: naming an address is filling in a blank, sending the
+		// goods somewhere else is for the approvers.
+		next, err := cleanText("the delivery address", *a, 500, false)
+		if err != nil {
+			return nil, err
+		}
+		change.oldAddress, change.newAddress = curAddress, next
+		change.delivery = curAddress != "" && next != curAddress
 	}
 	if anyReceived && (change.vendor || change.currency || change.budget) {
 		return nil, fmt.Errorf("%w: purchase order has receipts; its supplier, currency and budget can no longer be changed", ErrConflict)
@@ -1268,7 +1278,18 @@ func (p *Procurement) UpdatePurchaseOrder(
 	}
 	// Only an order the supplier was told about is news when it is cancelled.
 	if nextStatus == "cancelled" && curLower == "approved" {
-		if err := p.queueOrderMessage(ctx, tx, id, MsgOrderCancelled, "order_cancelled:"+id, auditUser); err != nil {
+		if err := p.queueOrderMessage(ctx, tx, id, MsgOrderCancelled, "order_cancelled:"+id, auditUser, 0); err != nil {
+			return nil, err
+		}
+	}
+	// A detail that needs no new approval still changes the paper the supplier
+	// holds: give them the next revision.
+	issue, err := p.reissueIfReworded(ctx, tx, id, auditUser)
+	if err != nil {
+		return nil, err
+	}
+	if issue != nil {
+		if err := p.queueOrderMessage(ctx, tx, id, MsgOrderChanged, fmt.Sprintf("order_changed:%s:rev%d", id, issue.revision), auditUser, issue.id); err != nil {
 			return nil, err
 		}
 	}

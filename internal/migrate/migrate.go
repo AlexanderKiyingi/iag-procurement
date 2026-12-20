@@ -164,6 +164,7 @@ func migrationFiles() []string {
 		"066_service_lines.sql",
 		"067_service_request_lines.sql",
 		"068_order_issued_vendor.sql",
+		"069_lpo_documents.sql",
 	}
 }
 

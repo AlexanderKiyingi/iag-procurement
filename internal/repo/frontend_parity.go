@@ -45,6 +45,8 @@ func (a RequisitionAssignment) isZero() bool {
 type POPaymentTerms struct {
 	Terms  *string
 	Method *string
+	// Delivery travels with the terms: both are agreed, not computed.
+	Delivery PODelivery
 }
 
 func (t POPaymentTerms) isZero() bool { return t.Terms == nil && t.Method == nil }
@@ -133,6 +135,9 @@ func applyRequisitionPlanItem(ctx context.Context, tx pgx.Tx, id, planItemID str
 }
 
 func applyPOPaymentTerms(ctx context.Context, tx pgx.Tx, id string, t POPaymentTerms) error {
+	if err := applyPODelivery(ctx, tx, id, t.Delivery); err != nil {
+		return err
+	}
 	if t.isZero() {
 		return nil
 	}
@@ -192,6 +197,9 @@ func attachRequisitionAssignments(ctx context.Context, q querier, rs []*models.R
 func attachPOPaymentTerms(ctx context.Context, q querier, pos []*models.Po) error {
 	if len(pos) == 0 {
 		return nil
+	}
+	if err := attachPODelivery(ctx, q, pos); err != nil {
+		return err
 	}
 	ids := make([]string, 0, len(pos))
 	byID := make(map[string][]*models.Po, len(pos))

@@ -17,11 +17,13 @@ import (
 type poChange struct {
 	vendor, currency, budget, lines, total, terms bool
 	newTerms                                      string
+	delivery                                      bool // the agreed address replaced
+	oldAddress, newAddress                        string
 }
 
 // material reports whether the approvers have to look at the order again.
 func (c poChange) material() bool {
-	return c.vendor || c.currency || c.budget || c.lines || c.total || c.terms
+	return c.vendor || c.currency || c.budget || c.lines || c.total || c.terms || c.delivery
 }
 
 // describe words the change for the audit trail, with names and references
@@ -73,6 +75,9 @@ func (c poChange) describe(ctx context.Context, q querier, oldVendor, newVendor,
 	}
 	if c.terms {
 		parts = append(parts, fmt.Sprintf("payment terms %q → %q", oldTerms, c.newTerms))
+	}
+	if c.delivery {
+		parts = append(parts, fmt.Sprintf("delivery address %q → %q", c.oldAddress, c.newAddress))
 	}
 	if len(parts) == 0 {
 		return "purchase order updated", nil

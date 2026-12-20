@@ -35,6 +35,7 @@ type pendingSupplierMessage struct {
 	Title    string
 	Body     string
 	Attempts int
+	IssueID  int64 // the order document it carries, 0 for none
 }
 
 func (s *Store) claimSupplierMessages(ctx context.Context, limit int) ([]pendingSupplierMessage, error) {
@@ -49,7 +50,7 @@ func (s *Store) claimSupplierMessages(ctx context.Context, limit int) ([]pending
 			ORDER BY q.next_attempt_at, q.id
 			LIMIT $1
 			FOR UPDATE SKIP LOCKED)
-		RETURNING m.id, m.message_type, m.vendor_id::text, m.title, m.body, m.attempts`,
+		RETURNING m.id, m.message_type, m.vendor_id::text, m.title, m.body, m.attempts, COALESCE(m.issue_id, 0)`,
 		limit, supplierMessageLease.Seconds())
 	if err != nil {
 		return nil, err
@@ -58,7 +59,7 @@ func (s *Store) claimSupplierMessages(ctx context.Context, limit int) ([]pending
 	var out []pendingSupplierMessage
 	for rows.Next() {
 		var r pendingSupplierMessage
-		if err := rows.Scan(&r.ID, &r.Type, &r.VendorID, &r.Title, &r.Body, &r.Attempts); err != nil {
+		if err := rows.Scan(&r.ID, &r.Type, &r.VendorID, &r.Title, &r.Body, &r.Attempts, &r.IssueID); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -91,18 +92,11 @@ func (s *Store) supplierSettingValue(ctx context.Context, key string) (string, e
 	return v, err
 }
 
-func splitAddresses(raw string) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ';' }) {
-		a := strings.TrimSpace(part)
-		if a == "" || !strings.Contains(a, "@") || seen[strings.ToLower(a)] {
-			continue
-		}
-		seen[strings.ToLower(a)] = true
-		out = append(out, a)
+func (s *Service) makeOrderFile(ctx context.Context, issueID int64) (string, []byte, error) {
+	if s.orderFile == nil {
+		return "", nil, errors.New("order documents are not set up")
 	}
-	return out
+	return s.orderFile(ctx, issueID)
 }
 
 // DispatchSupplierMessages sends up to limit due supplier emails and reports how
@@ -128,6 +122,9 @@ func (s *Service) DispatchSupplierMessages(ctx context.Context, limit int) (int,
 		if err != nil {
 			return sent, err
 		}
+		if on == "" && m.Type == "order_lpo" {
+			on = "on" // the one email a person sends by hand; on as shipped
+		}
 		if on != "on" {
 			if err := s.store.finishSupplierMessage(ctx, m.ID, "skipped", nil, "this kind of supplier email was switched off"); err != nil {
 				return sent, err
@@ -138,9 +135,22 @@ func (s *Service) DispatchSupplierMessages(ctx context.Context, limit int) (int,
 		if err := s.store.pool.QueryRow(ctx, `SELECT email FROM vendors WHERE id::text = $1`, m.VendorID).Scan(&email); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return sent, err
 		}
-		recipients, body := splitAddresses(email), m.Body
+		var files []notifyclient.Attachment
+		var failures []string
+		text := m.Body
+		if m.IssueID != 0 {
+			// Never without its document: if the file cannot be made the whole
+			// message waits and is tried again.
+			if name, pdf, err := s.makeOrderFile(ctx, m.IssueID); err != nil {
+				failures = append(failures, "the order document could not be made: "+err.Error())
+			} else {
+				files = []notifyclient.Attachment{{Filename: name, ContentType: "application/pdf", Content: pdf}}
+				text += "\n\nThe purchase order is attached."
+			}
+		}
+		recipients, body := notifyclient.SplitAddresses(email), text
 		if test = strings.TrimSpace(test); test != "" {
-			body = fmt.Sprintf("[Test copy. This would have gone to: %s]\n\n%s", strings.Join(recipients, ", "), m.Body)
+			body = fmt.Sprintf("[Test copy. This would have gone to: %s]\n\n%s", strings.Join(recipients, ", "), text)
 			recipients = []string{test}
 		}
 		if len(recipients) == 0 {
@@ -150,12 +160,14 @@ func (s *Service) DispatchSupplierMessages(ctx context.Context, limit int) (int,
 			continue
 		}
 		eventID := "procurement.supplier_message." + strconv.FormatInt(m.ID, 10)
-		var failures []string
 		unconnected := false
 		for _, to := range recipients {
+			if len(failures) > 0 && m.IssueID != 0 && files == nil {
+				break
+			}
 			res, err := s.notify.Dispatch(ctx, notifyclient.DispatchRequest{
 				Channel: "email", Recipient: to, TemplateID: "procurement.alert",
-				Variables: map[string]string{"Title": m.Title, "Body": body}, EventID: eventID,
+				Variables: map[string]string{"Title": m.Title, "Body": body}, EventID: eventID, Attachments: files,
 			})
 			if err != nil {
 				failures = append(failures, fmt.Sprintf("%s: %v", to, err))

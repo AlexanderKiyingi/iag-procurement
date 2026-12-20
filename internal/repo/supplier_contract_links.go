@@ -21,6 +21,8 @@ import (
 type POContractLink struct {
 	ContractID   string
 	CMContractID string
+	// Delivery is where a new order goes; blank takes the company's usual one.
+	Delivery PODelivery
 }
 
 // closedContractStatuses cannot have new orders placed against them.

@@ -21,6 +21,9 @@ func (a *API) registerSupplierRoutes(data, mut *gin.RouterGroup) {
 	data.GET("/admin/supplier-document-requirements", a.listDocRequirements)
 	data.GET("/admin/supplier-settings", a.listSupplierSettings)
 	data.GET("/purchase-orders/:id/supplier-messages", a.supplierMessagesFor("purchase_order"))
+	data.GET("/purchase-orders/:id/lpo", a.getLPOStatus)
+	data.GET("/purchase-orders/:id/lpo.pdf", a.getLPO)
+	mut.POST("/purchase-orders/:id/lpo/email", middleware.RequirePermission(rbac.ChangePurchaseOrder), a.emailLPO)
 	data.GET("/rfqs/:id/supplier-messages", a.supplierMessagesFor("rfq"))
 	data.GET("/invoices/:id/supplier-messages", a.supplierMessagesFor("invoice"))
 
