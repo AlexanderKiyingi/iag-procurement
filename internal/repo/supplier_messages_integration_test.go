@@ -57,6 +57,7 @@ func newMailFix(t *testing.T) *mailFix {
 	p, ctx := testProcurement(t)
 	mf := &mailFix{p: p, ctx: ctx, mail: &fakeMail{}}
 	mf.svc = notifications.NewService(notifications.NewStore(p.pool), mf.mail)
+	mf.svc.SetOrderFile(p.IssuedLPOFile) // as cmd/server does
 	// Anything left pending by another test must not be sent by this one.
 	p.pool.Exec(ctx, `UPDATE supplier_messages SET status = 'skipped' WHERE status = 'pending'`)
 	t.Cleanup(func() {

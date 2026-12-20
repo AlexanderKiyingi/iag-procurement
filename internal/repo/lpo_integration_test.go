@@ -24,7 +24,6 @@ type lpoFix struct {
 
 func newLPOFix(t *testing.T) *lpoFix {
 	mf := newMailFix(t)
-	mf.svc.SetOrderFile(mf.p.IssuedLPOFile)
 	blank := func() {
 		kv := map[string]string{}
 		for _, d := range lpoSettingDefs() {
