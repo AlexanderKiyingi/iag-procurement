@@ -467,10 +467,14 @@ func TestIssuedOrderCannotBeDeleted(t *testing.T) {
 	if err := del(po.ID); !errors.Is(err, ErrConflict) {
 		t.Fatalf("cancelled after it was issued: %v", err)
 	}
-	if _, err := f.p.GetPurchaseOrder(f.ctx, po.ID); err != nil {
-		t.Fatal(err)
+	if got, err := f.p.GetPurchaseOrder(f.ctx, po.ID); err != nil || !got.Issued {
+		t.Fatalf("kept order = %+v, %v", got, err)
 	}
-	if err := del(f.order(t, PODelivery{}).ID); err != nil {
+	never := f.order(t, PODelivery{})
+	if never.Issued {
+		t.Fatal("a new order says it was issued")
+	}
+	if err := del(never.ID); err != nil {
 		t.Fatalf("never issued: %v", err)
 	}
 }

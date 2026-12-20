@@ -707,7 +707,8 @@ func (p *Procurement) EmailLPO(ctx context.Context, ref, by string) (*SupplierMe
 	return &m, st, tx.Commit(ctx)
 }
 
-// attachPODelivery fills the delivery fields of orders already read.
+// attachPODelivery fills the delivery fields of orders already read, and
+// whether each was issued.
 func attachPODelivery(ctx context.Context, q querier, pos []*models.Po) error {
 	if len(pos) == 0 {
 		return nil
@@ -718,19 +719,22 @@ func attachPODelivery(ctx context.Context, q querier, pos []*models.Po) error {
 		byID[po.ID] = append(byID[po.ID], po)
 	}
 	rows, err := q.Query(ctx, `
-		SELECT id::text, delivery_address, delivery_contact, delivery_phone FROM purchase_orders
-		WHERE id = ANY($1::text[]::uuid[]) AND (delivery_address <> '' OR delivery_contact <> '' OR delivery_phone <> '')`, ids)
+		SELECT id::text, delivery_address, delivery_contact, delivery_phone,
+		       issued_vendor_id IS NOT NULL OR lower(btrim(status)) IN `+poIssuedSQL+`
+		  FROM purchase_orders WHERE id = ANY($1::text[]::uuid[])`, ids)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, a, c, ph string
-		if err := rows.Scan(&id, &a, &c, &ph); err != nil {
+		var issued bool
+		if err := rows.Scan(&id, &a, &c, &ph, &issued); err != nil {
 			return err
 		}
 		for _, po := range byID[id] {
 			po.DeliveryAddress, po.DeliveryContact, po.DeliveryPhone = a, c, ph
+			po.Issued = issued
 		}
 	}
 	return rows.Err()

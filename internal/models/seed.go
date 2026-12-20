@@ -262,6 +262,9 @@ type Po struct {
 	DeliveryAddress string `json:"deliveryAddress"`
 	DeliveryContact string `json:"deliveryContact"`
 	DeliveryPhone   string `json:"deliveryPhone"`
+	// Issued: the order was given to its supplier at some point, so it can be
+	// cancelled but not deleted.
+	Issued bool `json:"issued"`
 	// Migration 047: the supplier's answer to the order through the portal.
 	// AckStatus is "" (no answer yet), "Accepted" or "Declined"; AckNote is
 	// the reason given; AckAt is RFC 3339.
