@@ -1470,6 +1470,9 @@ func (p *Procurement) UpdateGrn(
 		if alreadyRecognized {
 			return nil, fmt.Errorf("%w: cannot edit lines of a posted/recognized GRN", ErrInvalidArgument)
 		}
+		if err := assertNoReturns(ctx, tx, id); err != nil {
+			return nil, err
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM grn_lines WHERE grn_id = $1`, id); err != nil {
 			return nil, err
 		}

@@ -159,6 +159,19 @@ func (p *Procurement) matchInvoice(ctx context.Context, tx pgx.Tx, invoiceID, ve
 		WHERE g.po_id::text = $1 AND lower(g.status) IN ('posted','received')`, pid).Scan(&m.ReceivedValue); err != nil {
 		return m, err
 	}
+	// Goods sent back are not received: what the supplier may bill is the value
+	// net of returns, and a claim note takes its amount off what was billed.
+	var returned, claimed, claimedQty float64
+	if err := tx.QueryRow(ctx, `SELECT `+sentReturnValueSQL, pid).Scan(&returned); err != nil {
+		return m, err
+	}
+	m.ReceivedValue = math.Max(m.ReceivedValue-returned, 0)
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE(SUM(c.net_amount), 0), COALESCE(SUM(c.quantity), 0)
+		FROM claim_notes c JOIN invoices i ON i.id = c.invoice_id
+		WHERE c.po_id::text = $1 AND i.id::text <> $2 AND lower(i.status) IN `+invoiceBookedSQL, pid, invoiceID).Scan(&claimed, &claimedQty); err != nil {
+		return m, err
+	}
 	if err := tx.QueryRow(ctx, `
 		SELECT id FROM grns WHERE po_id::text = $1 AND lower(status) IN ('posted','received')
 		ORDER BY received_date DESC NULLS LAST, id DESC LIMIT 1`, pid).Scan(&m.GrnID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -172,6 +185,8 @@ func (p *Procurement) matchInvoice(ctx context.Context, tx pgx.Tx, invoiceID, ve
 		Scan(&m.InvoicedToDate, &invoicedQty); err != nil {
 		return m, err
 	}
+	m.InvoicedToDate -= claimed
+	invoicedQty -= claimedQty
 	m.expected = m.ReceivedValue - m.InvoicedToDate
 	tol := p.invoiceVariancePct / 100
 

@@ -222,14 +222,14 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 
 	linesByGRN := map[string][]models.GrnLine{}
 	{
-		rows, err := s.pool.Query(ctx, `SELECT grn_id, COALESCE(item_id::text, ''), description, qty, unit_price, po_line_id FROM grn_lines ORDER BY grn_id, id`)
+		rows, err := s.pool.Query(ctx, `SELECT grn_id, COALESCE(item_id::text, ''), description, qty, unit_price, po_line_id, id FROM grn_lines ORDER BY grn_id, id`)
 		if err != nil {
 			return nil, fmt.Errorf("grn_lines: %w", err)
 		}
 		for rows.Next() {
 			var grnID string
 			var ln models.GrnLine
-			if err := rows.Scan(&grnID, &ln.ItemID, &ln.Description, &ln.Qty, &ln.UnitPrice, &ln.PoLineID); err != nil {
+			if err := rows.Scan(&grnID, &ln.ItemID, &ln.Description, &ln.Qty, &ln.UnitPrice, &ln.PoLineID, &ln.ID); err != nil {
 				rows.Close()
 				return nil, err
 			}

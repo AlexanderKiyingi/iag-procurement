@@ -184,7 +184,7 @@ func (p *Procurement) ListPurchaseOrders(ctx context.Context, limit, offset int,
 
 	// Attach lines for the page in one query.
 	lineRows, err := p.pool.Query(ctx, `
-		SELECT pl.po_id, pl.id, COALESCE(pl.item_id::text, ''), pl.description, pl.uom, pl.work_order_num, pl.qty, pl.unit_price, pl.received_qty, (`+poLineLimitSQL+`)::float8
+		SELECT pl.po_id, pl.id, COALESCE(pl.item_id::text, ''), pl.description, pl.uom, pl.work_order_num, pl.qty, pl.unit_price, pl.received_qty, (`+poLineLimitSQL+`)::float8, pl.closed_qty
 		FROM po_lines pl LEFT JOIN items i ON i.id = pl.item_id WHERE pl.po_id = ANY($1) ORDER BY pl.po_id, pl.id`, ids, decimal.NewFromFloat(p.overReceiptPct))
 	if err != nil {
 		return nil, err
@@ -194,7 +194,7 @@ func (p *Procurement) ListPurchaseOrders(ctx context.Context, limit, offset int,
 	for lineRows.Next() {
 		var poID string
 		var ln models.PoLine
-		if err := lineRows.Scan(&poID, &ln.ID, &ln.ItemID, &ln.Description, &ln.UOM, &ln.WorkOrderNum, &ln.Qty, &ln.Price, &ln.ReceivedQty, &ln.MaxQty); err != nil {
+		if err := lineRows.Scan(&poID, &ln.ID, &ln.ItemID, &ln.Description, &ln.UOM, &ln.WorkOrderNum, &ln.Qty, &ln.Price, &ln.ReceivedQty, &ln.MaxQty, &ln.ClosedQty); err != nil {
 			return nil, err
 		}
 		byPO[poID] = append(byPO[poID], ln)
@@ -244,7 +244,7 @@ func (p *Procurement) GetPurchaseOrder(ctx context.Context, id string) (*models.
 	po.Items = []models.PoLine{}
 
 	lineRows, err := p.pool.Query(ctx, `
-		SELECT pl.id, COALESCE(pl.item_id::text, ''), pl.description, pl.uom, pl.work_order_num, pl.qty, pl.unit_price, pl.received_qty, (`+poLineLimitSQL+`)::float8
+		SELECT pl.id, COALESCE(pl.item_id::text, ''), pl.description, pl.uom, pl.work_order_num, pl.qty, pl.unit_price, pl.received_qty, (`+poLineLimitSQL+`)::float8, pl.closed_qty
 		FROM po_lines pl LEFT JOIN items i ON i.id = pl.item_id WHERE pl.po_id = $1 ORDER BY pl.id`, id, decimal.NewFromFloat(p.overReceiptPct))
 	if err != nil {
 		return nil, err
@@ -252,7 +252,7 @@ func (p *Procurement) GetPurchaseOrder(ctx context.Context, id string) (*models.
 	defer lineRows.Close()
 	for lineRows.Next() {
 		var ln models.PoLine
-		if err := lineRows.Scan(&ln.ID, &ln.ItemID, &ln.Description, &ln.UOM, &ln.WorkOrderNum, &ln.Qty, &ln.Price, &ln.ReceivedQty, &ln.MaxQty); err != nil {
+		if err := lineRows.Scan(&ln.ID, &ln.ItemID, &ln.Description, &ln.UOM, &ln.WorkOrderNum, &ln.Qty, &ln.Price, &ln.ReceivedQty, &ln.MaxQty, &ln.ClosedQty); err != nil {
 			return nil, err
 		}
 		po.Items = append(po.Items, ln)

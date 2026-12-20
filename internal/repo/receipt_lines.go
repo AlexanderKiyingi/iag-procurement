@@ -19,8 +19,9 @@ func (p *Procurement) SetOverReceiptTolerance(pct float64) { p.overReceiptPct = 
 
 // poLineLimitSQL is the most that may be received on an order line (pl) of an
 // item (i) in all; $2 is the company percentage. Work is never accepted beyond
-// what was ordered.
-const poLineLimitSQL = `pl.qty * (1 + CASE WHEN pl.item_id IS NULL THEN 0 ELSE COALESCE(i.over_receipt_pct, $2::numeric) END / 100)`
+// what was ordered. A return that closes part of a line takes that part out of
+// what is expected.
+const poLineLimitSQL = `(pl.qty - pl.closed_qty) * (1 + CASE WHEN pl.item_id IS NULL THEN 0 ELSE COALESCE(i.over_receipt_pct, $2::numeric) END / 100)`
 
 // poReceiptLine is an order line as a receipt sees it.
 type poReceiptLine struct {
@@ -33,7 +34,7 @@ func (l poReceiptLine) open() decimal.Decimal { return l.ordered.Sub(l.received)
 
 func (p *Procurement) poReceiptLines(ctx context.Context, tx pgx.Tx, poID string) ([]poReceiptLine, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT pl.id, COALESCE(pl.item_id::text, ''), COALESCE(i.name, pl.description), pl.qty, pl.received_qty, pl.unit_price,
+		SELECT pl.id, COALESCE(pl.item_id::text, ''), COALESCE(i.name, pl.description), pl.qty - pl.closed_qty, pl.received_qty, pl.unit_price,
 		       `+poLineLimitSQL+`
 		FROM po_lines pl LEFT JOIN items i ON i.id = pl.item_id
 		WHERE pl.po_id = $1 ORDER BY pl.id`, poID, decimal.NewFromFloat(p.overReceiptPct))
@@ -108,8 +109,8 @@ func (p *Procurement) settleGrnLines(ctx context.Context, tx pgx.Tx, grnID, poID
 		}
 		ct, err := tx.Exec(ctx, `
 			INSERT INTO grn_lines (grn_id, item_id, qty, unit_price, po_line_id, description)
-			SELECT $1, item_id, qty - received_qty, unit_price, id, description FROM po_lines
-			WHERE po_id = $2 AND qty > received_qty ORDER BY id`, grnID, poID)
+			SELECT $1, item_id, qty - closed_qty - received_qty, unit_price, id, description FROM po_lines
+			WHERE po_id = $2 AND qty - closed_qty > received_qty ORDER BY id`, grnID, poID)
 		if err == nil && ct.RowsAffected() == 0 {
 			err = fmt.Errorf("%w: everything on this purchase order has already been received", ErrConflict)
 		}
@@ -207,12 +208,12 @@ func insertGrnLines(ctx context.Context, tx pgx.Tx, grnID string, lines []models
 
 // loadGrnLines reads a receipt's lines as stored.
 func loadGrnLines(ctx context.Context, q querier, grnID string) ([]models.GrnLine, error) {
-	rows, err := q.Query(ctx, `SELECT COALESCE(item_id::text, ''), description, qty, unit_price, po_line_id FROM grn_lines WHERE grn_id = $1 ORDER BY id`, grnID)
+	rows, err := q.Query(ctx, `SELECT COALESCE(item_id::text, ''), description, qty, unit_price, po_line_id, id FROM grn_lines WHERE grn_id = $1 ORDER BY id`, grnID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (l models.GrnLine, err error) {
-		err = r.Scan(&l.ItemID, &l.Description, &l.Qty, &l.UnitPrice, &l.PoLineID)
+		err = r.Scan(&l.ItemID, &l.Description, &l.Qty, &l.UnitPrice, &l.PoLineID, &l.ID)
 		return
 	})
 }
