@@ -96,11 +96,13 @@ func (p *Procurement) LinkPOContract(ctx context.Context, poID string, l POContr
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	var vendorID, currency string
+	var vendorID, currency, curContract, status string
+	var total float64
 	var created *time.Time
 	err = tx.QueryRow(ctx, `
-		SELECT vendor_id::text, currency, created_at FROM purchase_orders WHERE id::text = $1 FOR UPDATE`, poID).
-		Scan(&vendorID, &currency, &created)
+		SELECT vendor_id::text, currency, created_at, total, status, COALESCE(contract_id::text, '')
+		FROM purchase_orders WHERE id::text = $1 FOR UPDATE`, poID).
+		Scan(&vendorID, &currency, &created, &total, &status, &curContract)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -111,8 +113,24 @@ func (p *Procurement) LinkPOContract(ctx context.Context, poID string, l POContr
 	if created != nil {
 		on = *created
 	}
+	if err := lockContract(ctx, tx, l.ContractID); err != nil {
+		return nil, err
+	}
 	if err := setPOContract(ctx, tx, poID, vendorID, currency, on, l); err != nil {
 		return nil, err
+	}
+	// Putting an order on a contract adds its value to it; moving it to the
+	// contract it is already on, or off any, does not.
+	if cid := strings.TrimSpace(l.ContractID); cid != "" && cid != curContract && !strings.EqualFold(status, "cancelled") && !strings.EqualFold(status, "rejected") {
+		lines, err := loadPOLines(ctx, tx, poID)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.checkContractLimits(ctx, tx, contractCheck{
+			poID: poID, contractID: cid, currency: currency, total: total, lines: lines, on: on, actor: auditUser,
+		}); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO audit_entries (username, action, target, detail) VALUES ($1,$2,$3,$4)`,
 		auditOr(auditUser), "po.contract_link", poID,

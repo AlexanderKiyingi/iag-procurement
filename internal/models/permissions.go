@@ -18,6 +18,7 @@ func PermissionDescriptors() []PermissionDescriptor {
 		{Name: "procurement.approve_requisition_tier2", Description: "Approve requisitions at tier 2 (mid amount band)"},
 		{Name: "procurement.approve_requisition_tier3", Description: "Approve requisitions at tier 3 (highest amount band)"},
 		{Name: "procurement.charge_other_dept", Description: "Charge a requisition to another department's budget"},
+		{Name: "procurement.override_contract_limit", Description: "Place an order past a supplier contract's agreed price, quantity or value, with a written reason"},
 		{Name: "procurement.approve_purchase_order_tier1", Description: "Approve purchase orders at tier 1 (lowest amount band)"},
 		{Name: "procurement.approve_purchase_order_tier2", Description: "Approve purchase orders at tier 2 (mid amount band)"},
 		{Name: "procurement.approve_purchase_order_tier3", Description: "Approve purchase orders at tier 3 (highest amount band)"},

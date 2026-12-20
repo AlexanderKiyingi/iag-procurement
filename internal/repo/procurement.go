@@ -26,6 +26,11 @@ type Procurement struct {
 	invoiceVariancePct float64
 	overReceiptPct     float64
 
+	// Phase 3 buying rules (controls.go).
+	ctlMu       sync.RWMutex
+	controls    Controls
+	controlsSet bool
+
 	// Desk chains are read from requisition_approval_desks and cached: the
 	// matrix is deployment configuration, not per-request data.
 	deskMu     sync.RWMutex
@@ -202,6 +207,15 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	// Lines left at price 0 take the contract's agreed price.
+	if len(extras) > 0 && strings.TrimSpace(extras[0].ContractID) != "" {
+		if err := lockContract(ctx, tx, extras[0].ContractID); err != nil {
+			return nil, err
+		}
+		if lines, total, err = fillAgreedPrices(ctx, tx, strings.TrimSpace(extras[0].ContractID), createdDay, lines); err != nil {
+			return nil, err
+		}
+	}
 	status, err := p.poInitialStatus(ctx, tx, total, currency)
 	if err != nil {
 		return nil, err
@@ -232,6 +246,10 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 		if err := setPOContract(ctx, tx, id, vendorID, currency, createdDay, extras[0]); err != nil {
 			return nil, err
 		}
+	}
+	warnings, err := p.contractRulesOnNewOrder(ctx, tx, id, strings.TrimSpace(firstLink(extras).ContractID), currency, total, lines, createdDay, auditUser)
+	if err != nil {
+		return nil, err
 	}
 
 	// Link the PO back to its source requisition and advance the requisition
@@ -295,7 +313,9 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 	// The committed PO read back carries baseTotal and the approval position;
 	// a read failure after commit still returns what was written.
 	if full, err := p.GetPurchaseOrder(ctx, id); err == nil {
+		full.Warnings = warnings
 		return full, nil
 	}
+	out.Warnings = warnings
 	return &out, nil
 }

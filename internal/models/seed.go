@@ -269,6 +269,10 @@ type Po struct {
 	// BaseTotal is Total in the base currency, at the PO's frozen FX rate (or
 	// the current one when it was never stamped). Null when no rate is known.
 	BaseTotal *float64 `json:"baseTotal"`
+	// Warnings are findings from the buying rules that did not stop the order:
+	// off-contract items, and limits that are not enforced yet. Set on create
+	// and award only.
+	Warnings []string `json:"warnings,omitempty"`
 	// Approval is the tiered approval position (same object as
 	// GET /purchase-orders/:id/approval). Omitted where it was not loaded.
 	Approval *POApproval `json:"approval,omitempty"`
