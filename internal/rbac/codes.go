@@ -28,6 +28,11 @@ const (
 	// ChargeOtherDept exempts a requisition from the budget/department match
 	// (decision D2): its holder may charge another department's envelope.
 	ChargeOtherDept = "procurement.charge_other_dept"
+	// OverrideContractLimit lets its holder place an order past a supplier
+	// contract's agreed price, quantity or value, by giving a written reason
+	// that is kept on the order and in the audit trail. Held by nobody until
+	// authentication grants it.
+	OverrideContractLimit = "procurement.override_contract_limit"
 	// Tiered purchase-order approval (decision D4): the same amount bands as
 	// requisitions, mapped in purchase_order_approval_tiers.
 	ApprovePurchaseOrderTier1 = "procurement.approve_purchase_order_tier1"
@@ -50,28 +55,36 @@ const (
 	// 045): objectives, weekly activities, budget work lines, procurement plan
 	// items and quarterly caps. Which allocations a holder may see or edit is
 	// further scoped by department inside the handlers.
-	ViewPlans     = "procurement.view_plans"
-	ChangePlans   = "procurement.change_plans"
-	AddRfq        = "procurement.add_rfq"
-	ChangeRfq     = "procurement.change_rfq"
-	DeleteRfq     = "procurement.delete_rfq"
-	AddGrn        = "procurement.add_grn"
-	ChangeGrn     = "procurement.change_grn"
-	DeleteGrn     = "procurement.delete_grn"
+	ViewPlans   = "procurement.view_plans"
+	ChangePlans = "procurement.change_plans"
+	AddRfq      = "procurement.add_rfq"
+	ChangeRfq   = "procurement.change_rfq"
+	DeleteRfq   = "procurement.delete_rfq"
+	AddGrn      = "procurement.add_grn"
+	ChangeGrn   = "procurement.change_grn"
+	DeleteGrn   = "procurement.delete_grn"
+	// AcceptService signs off work for any department. The requester and the
+	// department head need no permission for their own.
+	AcceptService = "procurement.accept_service"
 	AddInvoice    = "procurement.add_invoice"
 	ChangeInvoice = "procurement.change_invoice"
 	DeleteInvoice = "procurement.delete_invoice"
 	// ApproveInvoice gates POST /invoices/:id/approve, which enforces a cleared
 	// three-way match before an invoice can be sent to finance for payment.
-	ApproveInvoice   = "procurement.approve_invoice"
-	AddContract      = "procurement.add_contract"
-	ChangeContract   = "procurement.change_contract"
-	DeleteContract   = "procurement.delete_contract"
-	ViewAPIAudit     = "audit.view_api_log"
-	ViewInbox        = "procurement.view_inbox"
-	EmitNotification = "procurement.emit_notification"
-	ViewOwnPO        = "procurement.view_own_po"
-	ViewOwnInvoice   = "procurement.view_own_invoice"
+	ApproveInvoice = "procurement.approve_invoice"
+	// AddSupplierReturn draws up, edits, sends, settles and cancels supplier
+	// returns and raises claim notes; ApproveSupplierReturn approves one (a
+	// second person than the one who drew it up).
+	AddSupplierReturn     = "procurement.add_supplier_return"
+	ApproveSupplierReturn = "procurement.approve_supplier_return"
+	AddContract           = "procurement.add_contract"
+	ChangeContract        = "procurement.change_contract"
+	DeleteContract        = "procurement.delete_contract"
+	ViewAPIAudit          = "audit.view_api_log"
+	ViewInbox             = "procurement.view_inbox"
+	EmitNotification      = "procurement.emit_notification"
+	ViewOwnPO             = "procurement.view_own_po"
+	ViewOwnInvoice        = "procurement.view_own_invoice"
 	// Supplier portal tender (decision D6): invited RFQs and own quotes.
 	ViewOwnRfq     = "procurement.view_own_rfq"
 	SubmitOwnQuote = "procurement.submit_own_quote"
@@ -79,4 +92,9 @@ const (
 	AcknowledgeOwnPO      = "procurement.acknowledge_own_po"
 	SubmitOwnInvoice      = "procurement.submit_own_invoice"
 	SubmitOwnDeliveryNote = "procurement.submit_own_delivery_note"
+	// ManageSupplierSettings gates the supplier rules (documents warn or
+	// block, which supplier emails go out, reminders) and the list of
+	// documents each supplier category must keep. Changing it can block
+	// ordering or start emailing suppliers, so it is not a vendor edit.
+	ManageSupplierSettings = "procurement.manage_supplier_settings"
 )

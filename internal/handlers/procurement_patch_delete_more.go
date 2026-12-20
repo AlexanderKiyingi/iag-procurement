@@ -27,6 +27,27 @@ type patchItemBody struct {
 	Attrs json.RawMessage `json:"attrs"`
 }
 
+// putItemOverReceipt sets how far over the ordered quantity one item may be
+// received: {"pct": 5}, or {"pct": null} for the company setting.
+func (a *API) putItemOverReceipt(c *gin.Context) {
+	if a.procurement == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
+		return
+	}
+	var body struct {
+		Pct *float64 `json:"pct"`
+	}
+	if err := bindJSONCoerced(c, &body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if mapProcurementErr(c, a.procurement.SetItemOverReceipt(c.Request.Context(), c.Param("id"), body.Pct, authActorEmail(c))) {
+		return
+	}
+	a.InvalidateSeedCache(c.Request.Context())
+	c.Status(http.StatusNoContent)
+}
+
 func (a *API) patchItem(c *gin.Context) {
 	if a.procurement == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
@@ -329,6 +350,7 @@ type patchInvoiceBody struct {
 	Quantity           *float64 `json:"quantity"`
 	VatAmount          *float64 `json:"vatAmount"`
 	TaxCode            *string  `json:"taxCode"`
+	EfrisNumber        *string  `json:"efrisNumber"`
 }
 
 // validInvoiceStatuses is the allowed set for a PATCH status transition on an
@@ -426,7 +448,7 @@ func (a *API) patchInvoice(c *gin.Context) {
 		datePtr,
 		body.VarianceResolution,
 		duePtr,
-		repo.InvoiceTaxPatch{Quantity: body.Quantity, VatAmount: body.VatAmount, TaxCode: body.TaxCode},
+		repo.InvoiceTaxPatch{Quantity: body.Quantity, VatAmount: body.VatAmount, TaxCode: body.TaxCode, EfrisNumber: body.EfrisNumber},
 		authActorEmail(c),
 	)
 	if mapProcurementErr(c, err) {
@@ -459,6 +481,9 @@ type patchPoBody struct {
 	BudgetID      *string          `json:"budgetId"`
 	Items         *[]models.PoLine `json:"items"`         // if present: replace all lines and recompute total
 	RequisitionID *string          `json:"requisitionId"` // if present and empty: clear
+	// ContractOverrideReason goes with the permission to pass a contract's
+	// price or value limit; see overrideContext.
+	ContractOverrideReason string `json:"contractOverrideReason"`
 	poPaymentTermsFields
 }
 
@@ -521,8 +546,12 @@ func (a *API) patchPurchaseOrder(c *gin.Context) {
 		s := strings.TrimSpace(*body.RequisitionID)
 		reqID = &s // empty clears
 	}
+	ctx, ok := overrideContext(c, body.ContractOverrideReason)
+	if !ok {
+		return
+	}
 	row, err := a.procurement.UpdatePurchaseOrder(
-		c.Request.Context(),
+		ctx,
 		id,
 		body.VendorID,
 		body.Title,

@@ -179,14 +179,22 @@ func (p *Procurement) actorAlreadyApproved(ctx context.Context, tx pgx.Tx, reqID
 	if actor == "" {
 		return false, nil // anonymous actors can't be deduped
 	}
-	var exists bool
-	err := tx.QueryRow(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM requisition_approvals
-			WHERE requisition_id = $1 AND decision = 'approved' AND lower(actor) = lower($2)
-		)`, reqID, actor,
-	).Scan(&exists)
-	return exists, err
+	rows, err := tx.Query(ctx, `SELECT actor FROM requisition_approvals WHERE requisition_id = $1 AND decision = 'approved'`, reqID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var signed string
+		if err := rows.Scan(&signed); err != nil {
+			return false, err
+		}
+		// A signature "x for y" counts against both x and y.
+		if actorsOverlap(actor, signed) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (p *Procurement) insertApprovalRow(ctx context.Context, tx pgx.Tx, reqID string, tier int, actor, decision, note string) error {
@@ -239,8 +247,13 @@ func (p *Procurement) ApproveRequisitionTier(ctx context.Context, id, actor stri
 	if err := p.assertTierApprovable(ctx, tx, id, req.Status, "approved"); err != nil {
 		return nil, nil, err
 	}
+	// Signing for someone ("X for Y") needs a stand-in record; either of them
+	// being the requester, or having signed before, stops it.
+	if actor, err = p.standInActor(ctx, tx, actor); err != nil {
+		return nil, nil, err
+	}
 	// Segregation of duties: the requester may not approve their own requisition.
-	if sameActor(actor, req.Requester) {
+	if actorsOverlap(actor, req.Requester) {
 		return nil, nil, fmt.Errorf("%w: requester cannot approve their own requisition", ErrForbidden)
 	}
 

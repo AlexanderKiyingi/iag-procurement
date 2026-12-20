@@ -109,6 +109,18 @@ type GrnPostedLine struct {
 	// UnitPrice is the purchase cost per unit, so warehouse can value the
 	// intake for weighted-average costing instead of receiving it unpriced.
 	UnitPrice float64 `json:"unit_price"`
+	// PoLineID is the order line received, so an order with one item on two
+	// lines can be told apart; 0 (left out) for a receipt with no order line.
+	PoLineID int `json:"po_line_id,omitempty"`
+}
+
+// GrnPostedService is one accepted service line.
+type GrnPostedService struct {
+	Description  string  `json:"description"`
+	Qty          float64 `json:"qty"`
+	UnitPrice    float64 `json:"unit_price"`
+	PoLineID     int     `json:"po_line_id,omitempty"`
+	WorkOrderNum string  `json:"work_order_num,omitempty"`
 }
 
 // All procurement domain events (requisition approval/rejection, invoice

@@ -106,6 +106,10 @@ type awardRfqBody struct {
 	Justification string `json:"justification"`
 	BudgetID      string `json:"budgetId"`
 	ExpectedDate  string `json:"expectedDate"`
+	// ContractID (optional) places the order the award raises against a
+	// supplier contract; ContractOverrideReason as on a purchase order.
+	ContractID             string `json:"contractId"`
+	ContractOverrideReason string `json:"contractOverrideReason"`
 	// Optional; copied onto the PO the award raises.
 	poPaymentTermsFields
 }
@@ -126,8 +130,13 @@ func (a *API) awardRfq(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "expectedDate must be YYYY-MM-DD"})
 		return
 	}
+	ctx, ok := overrideContext(c, body.ContractOverrideReason)
+	if !ok {
+		return
+	}
+	ctx = repo.WithAwardOptions(ctx, repo.AwardOptions{ContractID: body.ContractID})
 	po, err := a.procurement.AwardRfq(
-		c.Request.Context(),
+		ctx,
 		strings.TrimSpace(c.Param("id")),
 		strings.TrimSpace(body.QuoteID),
 		strings.TrimSpace(body.VendorID),

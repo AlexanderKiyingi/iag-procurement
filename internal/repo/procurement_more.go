@@ -280,6 +280,9 @@ func (p *Procurement) CreateRfq(ctx context.Context, in RfqInput, auditUser stri
 	if err := p.auditTx(ctx, tx, auditUser, "create", id, fmt.Sprintf("invited=%d sealed=%v", len(invited), sealed)); err != nil {
 		return nil, err
 	}
+	if err := p.queueTenderInvites(ctx, tx, id, invited, auditUser); err != nil {
+		return nil, err
+	}
 	out, err := readRfq(ctx, tx, id)
 	if err != nil {
 		return nil, err
@@ -292,7 +295,8 @@ func (p *Procurement) CreateRfq(ctx context.Context, in RfqInput, auditUser stri
 
 // CreateGrn inserts a goods receipt note, its received lines, and an audit
 // trail entry. Lines drive proportional budget spend recognition when the GRN
-// is posted; a GRN with no lines recognizes the full PO remainder.
+// is posted; a GRN with no lines receives everything still open on the PO. See
+// settleGrnLines for what is checked against the PO.
 //
 // qualityCritical, qcStatus, warehouse and notes are the receiving-form fields
 // of migration 032. A quality-critical receipt is refused in Posted status
@@ -340,7 +344,7 @@ func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *stri
 
 	if strings.TrimSpace(extra.DeliveryNoteID) != "" && len(lines) == 0 && poID != nil {
 		// Receiving a delivery note as shipped: its lines at the order's prices.
-		if lines, err = deliveryNoteGrnLines(ctx, tx, extra.DeliveryNoteID, *poID); err != nil {
+		if lines, err = p.deliveryNoteGrnLines(ctx, tx, extra.DeliveryNoteID, *poID); err != nil {
 			return nil, err
 		}
 	}
@@ -356,15 +360,8 @@ func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *stri
 	if err != nil {
 		return nil, err
 	}
-	for _, ln := range lines {
-		if strings.TrimSpace(ln.ItemID) == "" || ln.Qty <= 0 || ln.UnitPrice < 0 {
-			return nil, fmt.Errorf("%w: invalid grn line qty/price/itemId", ErrInvalidArgument)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO grn_lines (grn_id, item_id, qty, unit_price) VALUES ($1,$2,$3,$4)`,
-			id, strings.TrimSpace(ln.ItemID), ln.Qty, ln.UnitPrice,
-		); err != nil {
-			return nil, err
-		}
+	if err := insertGrnLines(ctx, tx, id, lines); err != nil {
+		return nil, err
 	}
 	if err := receiveDeliveryNote(ctx, tx, extra.DeliveryNoteID, id, vendorID, poID); err != nil {
 		return nil, err
@@ -392,7 +389,18 @@ func (p *Procurement) CreateGrn(ctx context.Context, vendorID string, poID *stri
 		ReceivedBy: receivedBy, Status: status, Lines: lines,
 		QualityCritical: qualityCritical, QCStatus: qcStatus, Warehouse: warehouse, Notes: notes,
 	}
+	if poID != nil && !grnPosted(status) && status != "Cancelled" && status != "Rejected" {
+		if err := assertGrnSupplier(ctx, tx, *poID, vendorID); err != nil {
+			return nil, err
+		}
+		if _, err := p.settleGrnLines(ctx, tx, id, *poID, false); err != nil {
+			return nil, err
+		}
+	}
 	if err := p.recognizePOSpendOnReceipt(ctx, tx, out); err != nil {
+		return nil, err
+	}
+	if out.Lines, err = loadGrnLines(ctx, tx, id); err != nil {
 		return nil, err
 	}
 	if err := p.enqueueGrnPosted(ctx, tx, out); err != nil {
@@ -456,6 +464,8 @@ type InvoiceTax struct {
 	Quantity  *float64
 	VatAmount float64
 	TaxCode   string
+	// EfrisNumber is the supplier's EFRIS fiscal document number.
+	EfrisNumber string
 }
 
 // CreateInvoice inserts an AP invoice row and audit trail entry, and runs the
@@ -515,10 +525,10 @@ func (p *Procurement) CreateInvoice(ctx context.Context, vendorID string, poID *
 	var id string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO invoices (invoice_no, vendor_id, po_id, amount, currency, status, match_status, invoice_date, variance_resolution, due_date,
-		                      quantity, vat_amount, tax_code)
-		VALUES ($1,$2,$3,$4,$5,$6,'',$7,$8,$9,$10,$11,$12) RETURNING id`,
+		                      quantity, vat_amount, tax_code, created_by, efris_number)
+		VALUES ($1,$2,$3,$4,$5,$6,'',$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
 		invNo, vendorID, poID, amount, currency, status, idate, strings.TrimSpace(varianceResolution), dueDate,
-		tax.Quantity, tax.VatAmount, strings.TrimSpace(tax.TaxCode),
+		tax.Quantity, tax.VatAmount, strings.TrimSpace(tax.TaxCode), strings.TrimSpace(auditUser), strings.TrimSpace(tax.EfrisNumber),
 	).Scan(&id); err != nil {
 		return nil, err
 	}
@@ -589,6 +599,12 @@ func (p *Procurement) ApproveInvoice(ctx context.Context, id, auditUser string) 
 	}
 	if invoiceBooked(status) {
 		return nil, fmt.Errorf("%w: invoice %s is already %s", ErrConflict, id, status)
+	}
+	if auditUser, err = p.standInActor(ctx, tx, auditUser); err != nil {
+		return nil, err
+	}
+	if err := assertNotEnteredBy(ctx, tx, id, auditUser); err != nil {
+		return nil, err
 	}
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "rejected", "cancelled", "canceled", "void":

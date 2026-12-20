@@ -101,10 +101,10 @@ func (p *Procurement) UpdateItem(
 	var prefOut *string
 	if err := tx.QueryRow(ctx, `
 		SELECT id, sku, name, category, uom, stock, reorder, last_price, currency, preferred_vendor_id, attrs,
-		       COALESCE(finance_item_id::text, ''), finance_status
+		       COALESCE(finance_item_id::text, ''), finance_status, over_receipt_pct::float8
 		FROM items WHERE id = $1`, id,
 	).Scan(&out.ID, &out.SKU, &out.Name, &out.Category, &out.UOM, &out.Stock, &out.Reorder, &out.LastPrice, &out.Currency, &prefOut, &out.Attrs,
-		&out.FinanceItemID, &out.FinanceStatus); err != nil {
+		&out.FinanceItemID, &out.FinanceStatus, &out.OverReceiptPct); err != nil {
 		return nil, err
 	}
 	if prefOut != nil {
@@ -326,6 +326,15 @@ func (p *Procurement) UpdateRfq(
 	if err != nil {
 		return nil, err
 	}
+	if dueDate != nil {
+		var next *time.Time
+		if *dueDate != nil {
+			next = *dueDate
+		}
+		if err := p.rfqDueChange(ctx, tx, st, next, auditUser); err != nil {
+			return nil, err
+		}
+	}
 	if requisitionID != nil && strings.TrimSpace(*requisitionID) != deref(st.requisitionID) {
 		if err := assertRfqRequisition(ctx, tx, *requisitionID); err != nil {
 			return nil, err
@@ -379,6 +388,9 @@ func (p *Procurement) UpdateRfq(
 	if _, err := tx.Exec(ctx, `INSERT INTO audit_entries (username, action, target, detail) VALUES ($1,$2,$3,$4)`,
 		auditUser, "update", id, "rfq updated",
 	); err != nil {
+		return nil, err
+	}
+	if err := p.queueTenderChanges(ctx, tx, st, invitedVendorIDs, setDueArg, auditUser); err != nil {
 		return nil, err
 	}
 	out, err := readRfq(ctx, tx, st.id)
@@ -582,6 +594,8 @@ type InvoiceTaxPatch struct {
 	Quantity  *float64
 	VatAmount *float64
 	TaxCode   *string
+	// EfrisNumber: nil leaves it alone, "" clears it.
+	EfrisNumber *string
 }
 
 // UpdateInvoice patches an invoice that has not been approved. An approved
@@ -739,10 +753,11 @@ func (p *Procurement) UpdateInvoice(
 			due_date = CASE WHEN $11::bool THEN $10::date ELSE due_date END,
 			quantity = COALESCE($13, quantity),
 			vat_amount = COALESCE($14, vat_amount),
-			tax_code = COALESCE($15, tax_code)
+			tax_code = COALESCE($15, tax_code),
+			efris_number = COALESCE($16, efris_number)
 		WHERE id::text = $1`,
 		id, invNoArg, vendorID, poArg, amount, currency, status, dateArg, resolutionArg, dueArg, setDue, setDateArg,
-		tax.Quantity, tax.VatAmount, taxCodeArg,
+		tax.Quantity, tax.VatAmount, taxCodeArg, trimPtr(tax.EfrisNumber),
 	)
 	if err != nil {
 		return nil, err
@@ -832,17 +847,18 @@ func syncPOLines(ctx context.Context, tx pgx.Tx, poID string, next []models.PoLi
 	type cur struct {
 		id       int64
 		itemID   string
+		service  string
 		received float64
 		used     bool
 	}
-	rows, err := tx.Query(ctx, `SELECT id, item_id::text, received_qty FROM po_lines WHERE po_id = $1 ORDER BY id`, poID)
+	rows, err := tx.Query(ctx, `SELECT id, COALESCE(item_id::text, ''), description, received_qty FROM po_lines WHERE po_id = $1 ORDER BY id`, poID)
 	if err != nil {
 		return err
 	}
 	var existing []*cur
 	for rows.Next() {
 		c := &cur{}
-		if err := rows.Scan(&c.id, &c.itemID, &c.received); err != nil {
+		if err := rows.Scan(&c.id, &c.itemID, &c.service, &c.received); err != nil {
 			rows.Close()
 			return err
 		}
@@ -854,23 +870,22 @@ func syncPOLines(ctx context.Context, tx pgx.Tx, poID string, next []models.PoLi
 		return err
 	}
 	for _, ln := range next {
-		item := strings.TrimSpace(ln.ItemID)
 		var match *cur
 		for _, c := range existing {
-			if !c.used && c.itemID == item {
+			if !c.used && c.itemID == ln.ItemID && c.service == ln.Description {
 				match = c
 				break
 			}
 		}
 		if match != nil {
 			match.used = true
-			if _, err := tx.Exec(ctx, `UPDATE po_lines SET qty = $2, unit_price = $3 WHERE id = $1`, match.id, ln.Qty, ln.Price); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE po_lines SET qty = $2, unit_price = $3, uom = $4, work_order_num = $5 WHERE id = $1`,
+				match.id, ln.Qty, ln.Price, ln.UOM, ln.WorkOrderNum); err != nil {
 				return err
 			}
 			continue
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO po_lines (po_id, item_id, qty, unit_price) VALUES ($1,$2,$3,$4)`,
-			poID, item, ln.Qty, ln.Price); err != nil {
+		if err := insertPOLine(ctx, tx, poID, ln); err != nil {
 			return err
 		}
 	}
@@ -890,7 +905,7 @@ func syncPOLines(ctx context.Context, tx pgx.Tx, poID string, next []models.PoLi
 
 // loadPOLines reads a PO's lines with their running received quantity.
 func loadPOLines(ctx context.Context, q querier, poID string) ([]models.PoLine, error) {
-	rows, err := q.Query(ctx, `SELECT item_id, qty, unit_price, received_qty FROM po_lines WHERE po_id::text = $1 ORDER BY id`, poID)
+	rows, err := q.Query(ctx, `SELECT id, COALESCE(item_id::text, ''), description, uom, work_order_num, qty, unit_price, received_qty FROM po_lines WHERE po_id::text = $1 ORDER BY id`, poID)
 	if err != nil {
 		return nil, err
 	}
@@ -898,7 +913,7 @@ func loadPOLines(ctx context.Context, q querier, poID string) ([]models.PoLine, 
 	out := []models.PoLine{}
 	for rows.Next() {
 		var ln models.PoLine
-		if err := rows.Scan(&ln.ItemID, &ln.Qty, &ln.Price, &ln.ReceivedQty); err != nil {
+		if err := rows.Scan(&ln.ID, &ln.ItemID, &ln.Description, &ln.UOM, &ln.WorkOrderNum, &ln.Qty, &ln.Price, &ln.ReceivedQty); err != nil {
 			return nil, err
 		}
 		out = append(out, ln)
@@ -961,15 +976,15 @@ func (p *Procurement) UpdatePurchaseOrder(
 	// Load current vendor id (to adjust open_pos if vendor changes), the creator
 	// (segregation-of-duties), and the firm-encumbrance state (to keep committed
 	// in sync on edit/reject). Lock the PO row to serialize with GRN-posting.
-	var curVendor, createdBy, curStatus, poBudgetID, curCurrency, curTerms string
+	var curVendor, createdBy, curStatus, poBudgetID, curCurrency, curTerms, curContract, curReq string
 	var curTotal, spentRecognized float64
 	var budgetCommitted bool
 	if err := tx.QueryRow(ctx, `
 		SELECT vendor_id, COALESCE(created_by, ''), status, COALESCE(budget_id::text, ''), total, spent_recognized, budget_committed,
-		       COALESCE(currency, ''), COALESCE(payment_terms, '')
+		       COALESCE(currency, ''), COALESCE(payment_terms, ''), COALESCE(contract_id::text, ''), COALESCE(requisition_id::text, '')
 		FROM purchase_orders WHERE id = $1 FOR UPDATE`, id,
 	).Scan(&curVendor, &createdBy, &curStatus, &poBudgetID, &curTotal, &spentRecognized, &budgetCommitted,
-		&curCurrency, &curTerms); err != nil {
+		&curCurrency, &curTerms, &curContract, &curReq); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
@@ -1047,20 +1062,24 @@ func (p *Procurement) UpdatePurchaseOrder(
 	}
 
 	// If lines are provided, replace and recompute total.
+	var priorLines []models.PoLine
 	var totalPtr *float64
 	if lines != nil {
 		cur, err := loadPOLines(ctx, tx, id)
 		if err != nil {
 			return nil, err
 		}
-		change.lines = !samePOLines(cur, *lines)
+		next := append([]models.PoLine(nil), *lines...)
+		priorLines = cur
 		var total float64
-		for _, ln := range *lines {
-			if ln.Qty <= 0 || ln.Price < 0 || strings.TrimSpace(ln.ItemID) == "" {
-				return nil, fmt.Errorf("%w: invalid line qty/price/itemId", ErrInvalidArgument)
+		for i := range next {
+			if err := checkPOLine(&next[i]); err != nil {
+				return nil, err
 			}
-			total += ln.Qty * ln.Price
+			total += next[i].Qty * next[i].Price
 		}
+		lines = &next
+		change.lines = !samePOLines(cur, next)
 		totalPtr = &total
 		if err := syncPOLines(ctx, tx, id, *lines); err != nil {
 			return nil, err
@@ -1094,6 +1113,11 @@ func (p *Procurement) UpdatePurchaseOrder(
 		}
 	}
 
+	if s, ok := reqArg.(string); ok && s != "" && !strings.EqualFold(s, curReq) {
+		if err := lockRequisition(ctx, tx, s); err != nil { // before the foreign key takes its share lock
+			return nil, err
+		}
+	}
 	ct, err := tx.Exec(ctx, `
 		UPDATE purchase_orders SET
 			vendor_id = COALESCE($2, vendor_id),
@@ -1122,6 +1146,21 @@ func (p *Procurement) UpdatePurchaseOrder(
 	if err := applyPOPaymentTerms(ctx, tx, id, firstTerms(paymentTerms)); err != nil {
 		return nil, err
 	}
+	// An order on a contract is held to its limits for what the edit adds.
+	var editWarnings []string
+	if curContract != "" {
+		w, err := p.checkContractOnEdit(ctx, tx, id, curContract, curLower, nextStatus, change, curTotal, newTotal, curCurrency, newCurrency, priorLines, auditUser)
+		if err != nil {
+			return nil, err
+		}
+		editWarnings = append(editWarnings, w...)
+	}
+
+	w, err := p.checkRequisitionOnEdit(ctx, tx, id, curReq, reqArg, curLower, nextStatus, curTotal, newTotal, curCurrency, newCurrency, auditUser)
+	if err != nil {
+		return nil, err
+	}
+	editWarnings = append(editWarnings, w...)
 
 	// Adjust vendor open_pos if vendor changed — and refuse moving an order
 	// to a supplier procurement has suspended for quality.
@@ -1130,10 +1169,8 @@ func (p *Procurement) UpdatePurchaseOrder(
 		if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET ack_status = '', ack_note = '', ack_at = NULL, ack_by = '' WHERE id = $1`, id); err != nil {
 			return nil, err
 		}
-		if suspended, err := supplierSuspended(ctx, tx, newVendor); err != nil {
+		if err := assertSupplierUsable(ctx, tx, newVendor, useOrder); err != nil {
 			return nil, err
-		} else if suspended {
-			return nil, ErrSupplierSuspended
 		}
 		if _, err := tx.Exec(ctx, `UPDATE vendors SET open_pos = GREATEST(open_pos - 1, 0) WHERE id = $1`, curVendor); err != nil {
 			return nil, err
@@ -1229,6 +1266,12 @@ func (p *Procurement) UpdatePurchaseOrder(
 	); err != nil {
 		return nil, err
 	}
+	// Only an order the supplier was told about is news when it is cancelled.
+	if nextStatus == "cancelled" && curLower == "approved" {
+		if err := p.queueOrderMessage(ctx, tx, id, MsgOrderCancelled, "order_cancelled:"+id, auditUser); err != nil {
+			return nil, err
+		}
+	}
 
 	// Build output
 	var out models.Po
@@ -1252,6 +1295,7 @@ func (p *Procurement) UpdatePurchaseOrder(
 		return nil, err
 	}
 	out.Items = items
+	out.Warnings = editWarnings
 	{
 		one := []models.Po{out}
 		if err := enrichPOs(ctx, tx, one); err != nil {
@@ -1382,11 +1426,11 @@ func (p *Procurement) UpdateGrn(
 	// receipt that becomes Posted here, or a posted one whose lines change, is
 	// news to warehouse and finance. Re-emitting on a notes edit drafted a second
 	// warehouse intake and a second GR/IR accrual for the same delivery.
-	var prevStatus string
+	var prevStatus, prevVendor string
 	var prevPO *string
 	var prevRecognized bool
-	if err := tx.QueryRow(ctx, `SELECT status, po_id::text, budget_recognized FROM grns WHERE id = $1 FOR UPDATE`, id).
-		Scan(&prevStatus, &prevPO, &prevRecognized); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT status, vendor_id::text, po_id::text, budget_recognized FROM grns WHERE id = $1 FOR UPDATE`, id).
+		Scan(&prevStatus, &prevVendor, &prevPO, &prevRecognized); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
@@ -1459,18 +1503,18 @@ func (p *Procurement) UpdateGrn(
 		if alreadyRecognized {
 			return nil, fmt.Errorf("%w: cannot edit lines of a posted/recognized GRN", ErrInvalidArgument)
 		}
+		if err := assertNoReturns(ctx, tx, id); err != nil {
+			return nil, err
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM grn_lines WHERE grn_id = $1`, id); err != nil {
 			return nil, err
 		}
-		for _, ln := range *lines {
-			if strings.TrimSpace(ln.ItemID) == "" || ln.Qty <= 0 || ln.UnitPrice < 0 {
-				return nil, fmt.Errorf("%w: invalid grn line qty/price/itemId", ErrInvalidArgument)
-			}
-			if _, err := tx.Exec(ctx, `INSERT INTO grn_lines (grn_id, item_id, qty, unit_price) VALUES ($1,$2,$3,$4)`,
-				id, strings.TrimSpace(ln.ItemID), ln.Qty, ln.UnitPrice,
-			); err != nil {
-				return nil, err
-			}
+		if err := insertGrnLines(ctx, tx, id, *lines); err != nil {
+			return nil, err
+		}
+		// The sign-off was for the old lines.
+		if err := clearServiceAcceptance(ctx, tx, id); err != nil {
+			return nil, err
 		}
 	}
 
@@ -1497,6 +1541,32 @@ func (p *Procurement) UpdateGrn(
 	if rd != nil {
 		out.ReceivedDate = rd.UTC().Format("2006-01-02")
 	}
+	newPO := deref(out.PoID)
+	poMoved := newPO != deref(prevPO)
+	if poMoved {
+		if err := clearServiceAcceptance(ctx, tx, id); err != nil {
+			return nil, err
+		}
+		// The lines named lines of the old order.
+		if lines == nil {
+			if _, err := tx.Exec(ctx, `UPDATE grn_lines SET po_line_id = NULL WHERE grn_id = $1`, id); err != nil {
+				return nil, err
+			}
+		}
+	}
+	// A cancelled or rejected receipt is never held up by what it says.
+	if newPO != "" && nextStatus != "Cancelled" && nextStatus != "Rejected" {
+		if poMoved || out.VendorID != prevVendor {
+			if err := assertGrnSupplier(ctx, tx, newPO, out.VendorID); err != nil {
+				return nil, err
+			}
+		}
+		if !prevRecognized && !grnPosted(nextStatus) && (poMoved || lines != nil) {
+			if _, err := p.settleGrnLines(ctx, tx, id, newPO, false); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err := p.recognizePOSpendOnReceipt(ctx, tx, &out); err != nil {
 		return nil, err
 	}
@@ -1509,6 +1579,9 @@ func (p *Procurement) UpdateGrn(
 		if err := p.refreshInvoiceMatchesForPO(ctx, tx, po); err != nil {
 			return nil, err
 		}
+	}
+	if out.Lines, err = loadGrnLines(ctx, tx, id); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

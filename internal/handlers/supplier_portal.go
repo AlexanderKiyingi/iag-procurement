@@ -100,6 +100,7 @@ type portalInvoiceBody struct {
 	InvoiceNo   string  `json:"invoiceNo"`
 	Amount      float64 `json:"amount"`
 	VatAmount   float64 `json:"vatAmount"`
+	EfrisNumber string  `json:"efrisNumber"`
 	Currency    string  `json:"currency"`
 	InvoiceDate string  `json:"invoiceDate"`
 	DueDate     string  `json:"dueDate"`
@@ -128,7 +129,7 @@ func (a *API) PortalSubmitInvoice(c *gin.Context) {
 		return
 	}
 	inv, err := a.procurement.SubmitSupplierInvoice(c.Request.Context(), vendorID, repo.SupplierInvoiceInput{
-		PoID: body.PoID, InvoiceNo: body.InvoiceNo, Amount: body.Amount, VatAmount: body.VatAmount,
+		PoID: body.PoID, InvoiceNo: body.InvoiceNo, Amount: body.Amount, VatAmount: body.VatAmount, EfrisNumber: body.EfrisNumber,
 		Currency: body.Currency, InvoiceDate: idate, DueDate: due, Note: body.Note,
 	}, authActorEmail(c))
 	if mapProcurementErr(c, err) {

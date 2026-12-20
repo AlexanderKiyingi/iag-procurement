@@ -60,7 +60,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 	{
 		rows, err := s.pool.Query(ctx, `
 		SELECT id, sku, name, category, uom, stock, reorder, last_price, currency, preferred_vendor_id, attrs,
-		       COALESCE(finance_item_id::text, ''), finance_status
+		       COALESCE(finance_item_id::text, ''), finance_status, over_receipt_pct::float8
 		FROM items ORDER BY id`)
 		if err != nil {
 			return nil, fmt.Errorf("items: %w", err)
@@ -71,7 +71,7 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 			// The seed payload is a read path too; an item whose bag is only
 			// returned by the paginated list would appear to lose it here.
 			if err := rows.Scan(&it.ID, &it.SKU, &it.Name, &it.Category, &it.UOM, &it.Stock, &it.Reorder, &it.LastPrice, &it.Currency, &pref, &it.Attrs,
-				&it.FinanceItemID, &it.FinanceStatus); err != nil {
+				&it.FinanceItemID, &it.FinanceStatus, &it.OverReceiptPct); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -166,18 +166,18 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 
 	linesByPO := map[string][]models.PoLine{}
 	{
-		rows, err := s.pool.Query(ctx, `SELECT po_id, item_id, qty, unit_price, received_qty FROM po_lines ORDER BY po_id, id`)
+		rows, err := s.pool.Query(ctx, `SELECT po_id, id, COALESCE(item_id::text, ''), description, uom, work_order_num, qty, unit_price, received_qty, closed_qty FROM po_lines ORDER BY po_id, id`)
 		if err != nil {
 			return nil, fmt.Errorf("po_lines: %w", err)
 		}
 		for rows.Next() {
-			var poID, itemID string
-			var qty, price, receivedQty float64
-			if err := rows.Scan(&poID, &itemID, &qty, &price, &receivedQty); err != nil {
+			var poID string
+			var ln models.PoLine
+			if err := rows.Scan(&poID, &ln.ID, &ln.ItemID, &ln.Description, &ln.UOM, &ln.WorkOrderNum, &ln.Qty, &ln.Price, &ln.ReceivedQty, &ln.ClosedQty); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			linesByPO[poID] = append(linesByPO[poID], models.PoLine{ItemID: itemID, Qty: qty, Price: price, ReceivedQty: receivedQty})
+			linesByPO[poID] = append(linesByPO[poID], ln)
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -222,18 +222,18 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 
 	linesByGRN := map[string][]models.GrnLine{}
 	{
-		rows, err := s.pool.Query(ctx, `SELECT grn_id, item_id, qty, unit_price FROM grn_lines ORDER BY grn_id, id`)
+		rows, err := s.pool.Query(ctx, `SELECT grn_id, COALESCE(item_id::text, ''), description, qty, unit_price, po_line_id, id FROM grn_lines ORDER BY grn_id, id`)
 		if err != nil {
 			return nil, fmt.Errorf("grn_lines: %w", err)
 		}
 		for rows.Next() {
-			var grnID, itemID string
-			var qty, price float64
-			if err := rows.Scan(&grnID, &itemID, &qty, &price); err != nil {
+			var grnID string
+			var ln models.GrnLine
+			if err := rows.Scan(&grnID, &ln.ItemID, &ln.Description, &ln.Qty, &ln.UnitPrice, &ln.PoLineID, &ln.ID); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			linesByGRN[grnID] = append(linesByGRN[grnID], models.GrnLine{ItemID: itemID, Qty: qty, UnitPrice: price})
+			linesByGRN[grnID] = append(linesByGRN[grnID], ln)
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -268,6 +268,9 @@ func (s *Seed) Load(ctx context.Context) (*models.SeedData, error) {
 			return nil, err
 		}
 		rows.Close()
+		if err := attachServiceAcceptance(ctx, s.pool, grnPtrs(out.Grns)); err != nil {
+			return nil, fmt.Errorf("grns: %w", err)
+		}
 	}
 
 	{

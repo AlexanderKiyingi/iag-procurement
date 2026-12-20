@@ -158,6 +158,29 @@ func main() {
 	procurementRepo := repo.NewProcurement(pool)
 	procurementRepo.SetApprovalThreshold(cfg.ApprovalThreshold)
 	procurementRepo.SetInvoiceVarianceTolerance(cfg.InvoiceVariancePct)
+	procurementRepo.SetOverReceiptTolerance(cfg.OverReceiptPct)
+	procurementRepo.SetControls(repo.ControlsFromEnv())
+
+	// Contract-ending reminders (in-app only). Each (contract, end date, days)
+	// is raised once however many copies of the service run this loop.
+	go func() {
+		ticker := time.NewTicker(6 * time.Hour)
+		defer ticker.Stop()
+		for {
+			if n, err := procurementRepo.RemindContractsEnding(workerCtx, time.Now().UTC()); err != nil {
+				if workerCtx.Err() == nil {
+					log.Printf("contract reminders: %v", err)
+				}
+			} else if n > 0 {
+				log.Printf("contract reminders: raised %d", n)
+			}
+			select {
+			case <-workerCtx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 
 	// Daily budget period-close job: closes budgets whose period_end has passed,
 	// applying the configured policy (lapse / carry). Runs once shortly after
@@ -205,6 +228,8 @@ func main() {
 			}
 		}
 	}()
+
+	startSupplierWorkers(workerCtx, notifySvc, procurementRepo)
 
 	var commercialConsumer *consumer.Commercial
 	var supplyChainConsumer *consumer.SupplyChain

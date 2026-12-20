@@ -102,6 +102,7 @@ func (a *API) Mount(r *gin.Engine) {
 		} else {
 			sec.Use(a.platformAuth.RequireAuth())
 		}
+		sec.Use(actingForMiddleware())
 		{
 			sec.GET("/auth/me", a.getMe)
 
@@ -116,11 +117,9 @@ func (a *API) Mount(r *gin.Engine) {
 			sec.POST("/attachments", a.postAttachment)
 			sec.GET("/attachments", a.listAttachments)
 			sec.GET("/attachments/:id/url", a.getAttachmentURL)
-			// Delete sits behind the same authentication as create rather than
-			// a permission of its own. A new permission code would fail closed
-			// on every existing deployment until someone granted it, which for
-			// a verb whose siblings are ungated would read as a broken feature
-			// rather than a policy.
+			// What the caller may do is decided per record in the handlers
+			// (attachment_access.go): the permission depends on the kind of
+			// record, which is only known from the body, query or row.
 			sec.DELETE("/attachments/:id", a.deleteAttachment)
 
 			data := sec.Group("")
@@ -152,18 +151,23 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/rfqs/:id", a.getRfq)
 				data.GET("/rfqs/:id/quotes", a.listRfqQuotes)
 				data.GET("/rfqs/:id/evaluation", a.getRfqEvaluation)
+				data.GET("/rfqs/:id/scoring", a.getRfqScoring)
 				data.GET("/purchase-orders", a.listPOs)
 				data.GET("/purchase-orders/:id", a.getPurchaseOrder)
 				data.GET("/purchase-orders/:id/approval", a.getPurchaseOrderApproval)
 				data.GET("/orders", a.listPOs)
 				data.GET("/grns", a.listGrns)
 				data.GET("/invoices", a.listInvoices)
+				a.supplierReturnReads(data)
 				data.GET("/delivery-notes", a.listDeliveryNotes)
 				data.GET("/contracts", a.listContracts)
+				data.GET("/contracts/:id/lines", a.listContractLines)
 				data.GET("/payments", a.listPayments)
 				data.GET("/audit", a.listAudit)
 				// Year summary for the frontend's Reports page.
 				data.GET("/reports/summary", a.getReportsSummary)
+				data.GET("/reports/spend", a.getSpendReport)
+				data.GET("/reports/supplier-scores", a.getSupplierScores)
 			}
 
 			// Budget planning (migration 045). The gates admit planners and
@@ -221,6 +225,7 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.DELETE("/vendors/:id", middleware.RequirePermission(rbac.DeleteVendor), a.deleteVendor)
 			mut.POST("/items", middleware.RequirePermission(rbac.AddItem), a.postItem)
 			mut.PATCH("/items/:id", middleware.RequirePermission(rbac.ChangeItem), a.patchItem)
+			mut.PUT("/items/:id/over-receipt", middleware.RequirePermission(rbac.ChangeItem), a.putItemOverReceipt)
 			mut.DELETE("/items/:id", middleware.RequirePermission(rbac.DeleteItem), a.deleteItem)
 			mut.POST("/budgets", middleware.RequirePermission(rbac.AddBudget), a.postBudget)
 			mut.PATCH("/budgets/:id", middleware.RequirePermission(rbac.ChangeBudget), a.patchBudget)
@@ -235,9 +240,14 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.PATCH("/rfqs/:id/quotes/:quoteId", middleware.RequirePermission(rbac.ChangeRfq), a.patchRfqQuote)
 			mut.DELETE("/rfqs/:id/quotes/:quoteId", middleware.RequirePermission(rbac.ChangeRfq), a.deleteRfqQuote)
 			mut.POST("/rfqs/:id/award", middleware.RequirePermission(rbac.ChangeRfq), a.awardRfq)
+			mut.POST("/rfqs/:id/award-split", middleware.RequirePermission(rbac.ChangeRfq), a.awardRfqSplit)
+			mut.PUT("/rfqs/:id/scoring", middleware.RequirePermission(rbac.ChangeRfq), a.putRfqScoring)
+			mut.PUT("/rfqs/:id/scores", middleware.RequirePermission(rbac.ChangeRfq), a.putRfqScores)
 			mut.POST("/grns", middleware.RequirePermission(rbac.AddGrn), a.postGrn)
 			mut.PATCH("/grns/:id", middleware.RequirePermission(rbac.ChangeGrn), a.patchGrn)
 			mut.DELETE("/grns/:id", middleware.RequirePermission(rbac.DeleteGrn), a.deleteGrn)
+			mut.POST("/grns/:id/accept", a.acceptGrnService)
+			a.supplierReturnWrites(mut)
 			mut.POST("/invoices", middleware.RequirePermission(rbac.AddInvoice), a.postInvoice)
 			mut.PATCH("/invoices/:id", middleware.RequirePermission(rbac.ChangeInvoice), a.patchInvoice)
 			mut.POST("/invoices/:id/approve", middleware.RequirePermission(rbac.ApproveInvoice), a.approveInvoice)
@@ -247,8 +257,13 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.DELETE("/invoices/:id", middleware.RequirePermission(rbac.DeleteInvoice), a.deleteInvoice)
 			mut.POST("/contracts", middleware.RequirePermission(rbac.AddContract), a.postContract)
 			mut.PATCH("/contracts/:id", middleware.RequirePermission(rbac.ChangeContract), a.patchContract)
+			mut.POST("/contracts/:id/lines", middleware.RequirePermission(rbac.ChangeContract), a.postContractLine)
+			mut.PATCH("/contracts/:id/lines/:lineId", middleware.RequirePermission(rbac.ChangeContract), a.patchContractLine)
+			mut.DELETE("/contracts/:id/lines/:lineId", middleware.RequirePermission(rbac.ChangeContract), a.deleteContractLine)
 			mut.PUT("/contracts/:id/cm-link", middleware.RequirePermission(rbac.ChangeContract), a.putContractCMLink)
 			mut.DELETE("/contracts/:id", middleware.RequirePermission(rbac.DeleteContract), a.deleteContract)
+
+			a.registerSupplierRoutes(data, mut)
 
 			inbox := sec.Group("")
 			inbox.Use(middleware.RequirePermission(rbac.ViewInbox))

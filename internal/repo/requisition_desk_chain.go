@@ -603,6 +603,9 @@ func (p *Procurement) applyDeskTransition(
 	if err != nil {
 		return approvalchain.State{}, mapChainErr(err)
 	}
+	if err := p.guardDeskSignatures(ctx, tx, eng, before, after); err != nil {
+		return approvalchain.State{}, err
+	}
 
 	if err := updateDeskState(ctx, tx, requisitionID, after); err != nil {
 		return approvalchain.State{}, err
@@ -786,6 +789,10 @@ type DeskQueueItem struct {
 	Currency  string                 `json:"currency"`
 	NeededBy  *time.Time             `json:"neededBy,omitempty"`
 	Progress  approvalchain.Progress `json:"progress"`
+	// WaitingSince is the day it reached this desk; WaitingWorkingDays counts
+	// weekdays since (public holidays are not known here).
+	WaitingSince       string `json:"waitingSince"`
+	WaitingWorkingDays int    `json:"waitingWorkingDays"`
 }
 
 // DeskQueue lists the requisitions waiting on any desk this actor holds.
@@ -814,7 +821,7 @@ func (p *Procurement) DeskQueue(ctx context.Context, actor approvalchain.Actor) 
 
 	rows, err := p.pool.Query(ctx, `
 		SELECT s.requisition_id, COALESCE(r.doc_no, ''), r.title, r.dept, s.requester, r.total, r.currency, r.needed_by,
-		       s.chain_key, s.status, s.desk, s.stage_index, s.amount, s.skip, s.scope
+		       s.chain_key, s.status, s.desk, s.stage_index, s.amount, s.skip, s.scope, s.updated_at
 		FROM requisition_approval_state s
 		JOIN requisitions r ON r.id = s.requisition_id
 		WHERE s.status = 'in_flight'
@@ -834,18 +841,21 @@ func (p *Procurement) DeskQueue(ctx context.Context, actor approvalchain.Actor) 
 	ids := make([]string, 0)
 	for rows.Next() {
 		var (
-			q    queued
-			desk string
-			skip []string
+			q     queued
+			desk  string
+			skip  []string
+			since time.Time
 		)
 		if err := rows.Scan(&q.item.RequisitionID, &q.item.DocNo, &q.item.Title, &q.item.Dept, &q.item.Requester,
 			&q.item.Total, &q.item.Currency, &q.item.NeededBy,
 			&q.state.ChainKey, &q.state.Status, &desk, &q.state.StageIndex, &q.state.Amount,
-			&skip, &q.state.Scope); err != nil {
+			&skip, &q.state.Scope, &since); err != nil {
 			return nil, err
 		}
 		q.state.Desk = approvalchain.DeskKey(desk)
 		q.state.Requester = q.item.Requester
+		q.item.WaitingSince = dayOf(since).Format("2006-01-02")
+		q.item.WaitingWorkingDays = workingDaysBetween(since, time.Now())
 		for _, k := range skip {
 			q.state.Skip = append(q.state.Skip, approvalchain.DeskKey(k))
 		}

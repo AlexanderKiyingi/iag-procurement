@@ -26,6 +26,8 @@ type RfqLineInput struct {
 	Description string
 	Qty         float64
 	UOM         string
+	// Service marks work rather than goods; ignored on a line with an item.
+	Service bool `json:"service"`
 }
 
 // QuoteLineInput is one priced line of a quote.
@@ -140,29 +142,6 @@ func assertRfqRequisition(ctx context.Context, tx pgx.Tx, reqID string) error {
 	return assertRequisitionOrderable(ctx, tx, reqID)
 }
 
-// assertInvitable requires every invited vendor to exist, be active, and not
-// be suspended for quality.
-func assertInvitable(ctx context.Context, tx pgx.Tx, ids []string) error {
-	for _, id := range ids {
-		id = strings.TrimSpace(id)
-		var status, quality string
-		err := tx.QueryRow(ctx, `SELECT status, quality_status FROM vendors WHERE id::text = $1`, id).Scan(&status, &quality)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%w: invited vendor %s does not exist", ErrInvalidArgument, id)
-		}
-		if err != nil {
-			return err
-		}
-		if s := strings.ToLower(strings.TrimSpace(status)); s != "active" && s != "" {
-			return fmt.Errorf("%w: invited vendor %s is %s, not active", ErrInvalidArgument, id, status)
-		}
-		if quality == "suspended" {
-			return fmt.Errorf("%w: invited vendor %s is suspended for quality", ErrInvalidArgument, id)
-		}
-	}
-	return nil
-}
-
 // replaceRfqLines validates and writes an RFQ's lines. With none given, the
 // RFQ gets one line describing the source requisition (requisitions carry no
 // lines of their own).
@@ -217,8 +196,8 @@ func replaceRfqLines(ctx context.Context, tx pgx.Tx, rfqID string, lines []RfqLi
 			uom = "ea"
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO rfq_lines (rfq_id, line_no, item_id, description, qty, uom) VALUES ($1,$2,NULLIF($3,'')::uuid,$4,$5,$6)`,
-			rfqID, i+1, item, desc, ln.Qty, uom); err != nil {
+			INSERT INTO rfq_lines (rfq_id, line_no, item_id, description, qty, uom, service) VALUES ($1,$2,NULLIF($3,'')::uuid,$4,$5,$6,$7)`,
+			rfqID, i+1, item, desc, ln.Qty, uom, ln.Service && item == ""); err != nil {
 			return err
 		}
 	}
@@ -264,7 +243,7 @@ func attachRfqLines(ctx context.Context, q querier, rfqs []models.Rfq) error {
 		ids[i] = rfqs[i].ID
 	}
 	rows, err := q.Query(ctx, `
-		SELECT rfq_id::text, id::text, item_id::text, description, qty, uom
+		SELECT rfq_id::text, id::text, item_id::text, description, qty, uom, service
 		FROM rfq_lines WHERE rfq_id::text = ANY($1) ORDER BY rfq_id, line_no, id`, ids)
 	if err != nil {
 		return err
@@ -274,7 +253,7 @@ func attachRfqLines(ctx context.Context, q querier, rfqs []models.Rfq) error {
 	for rows.Next() {
 		var rfqID string
 		var l models.RfqLine
-		if err := rows.Scan(&rfqID, &l.ID, &l.ItemID, &l.Description, &l.Qty, &l.UOM); err != nil {
+		if err := rows.Scan(&rfqID, &l.ID, &l.ItemID, &l.Description, &l.Qty, &l.UOM, &l.Service); err != nil {
 			return err
 		}
 		by[rfqID] = append(by[rfqID], l)
@@ -725,6 +704,8 @@ func (p *Procurement) SubmitVendorQuote(ctx context.Context, vendorID, rfqID str
 type RfqEvaluation struct {
 	Lines  []EvalLine  `json:"lines"`
 	Quotes []EvalQuote `json:"quotes"`
+	// Quorum is how many quotes counted against the minimum the rule asks for.
+	Quorum QuorumInfo `json:"quorum"`
 }
 
 // EvalLine is one RFQ line with every offer for it.
@@ -778,6 +759,9 @@ func (p *Procurement) EvaluateRfq(ctx context.Context, rfqID string) (*RfqEvalua
 	// Base-currency factor per quote, so ranks compare like with like.
 	factor := map[string]float64{}
 	out := &RfqEvaluation{Lines: []EvalLine{}, Quotes: []EvalQuote{}}
+	if out.Quorum, err = p.quorumInfo(ctx, p.pool, st.id); err != nil {
+		return nil, err
+	}
 	for _, q := range quotes {
 		eq := EvalQuote{QuoteID: q.ID, VendorID: q.VendorID, Amount: *q.Amount, Currency: q.Currency}
 		f, ok, err := fxRateToBaseQ(ctx, p.pool, q.Currency)
@@ -882,10 +866,8 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 		return nil, fmt.Errorf("%w: no matching quote to award for RFQ %s", ErrNotFound, rfqID)
 	}
 
-	if suspended, err := supplierSuspended(ctx, tx, win.VendorID); err != nil {
+	if err := assertSupplierUsable(ctx, tx, win.VendorID, useAward); err != nil {
 		return nil, err
-	} else if suspended {
-		return nil, ErrSupplierSuspended
 	}
 	if st.requisitionID != nil {
 		if err := assertRequisitionOrderable(ctx, tx, *st.requisitionID); err != nil {
@@ -896,36 +878,23 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 	// PO lines from the quote lines; every awarded line needs an item.
 	var poLines []models.PoLine
 	if len(win.Lines) > 0 {
-		items := map[string]*string{}
-		rows, err := tx.Query(ctx, `SELECT id::text, item_id::text, line_no FROM rfq_lines WHERE rfq_id::text = $1`, st.id)
+		asked, err := loadTenderLines(ctx, tx, st.id)
 		if err != nil {
 			return nil, err
 		}
-		nos := map[string]int{}
-		for rows.Next() {
-			var id string
-			var item *string
-			var no int
-			if err := rows.Scan(&id, &item, &no); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			items[id], nos[id] = item, no
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
+		byID := map[string]tenderLine{}
+		for _, l := range asked {
+			byID[l.id] = l
 		}
 		for _, ql := range win.Lines {
 			if ql.Qty <= 0 {
 				continue
 			}
-			item := items[ql.RfqLineID]
-			if item == nil || *item == "" {
-				return nil, fmt.Errorf("%w: RFQ line %d has no catalogue item; link one before awarding", ErrInvalidArgument, nos[ql.RfqLineID])
+			ln, err := byID[ql.RfqLineID].poLine(ql.Qty, *ql.UnitPrice)
+			if err != nil {
+				return nil, err
 			}
-			poLines = append(poLines, models.PoLine{ItemID: *item, Qty: ql.Qty, Price: *ql.UnitPrice})
+			poLines = append(poLines, ln)
 		}
 		if len(poLines) == 0 {
 			return nil, fmt.Errorf("%w: the winning quote offers no line", ErrInvalidArgument)
@@ -937,6 +906,21 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 		for _, l := range poLines {
 			total += l.Qty * l.Price
 		}
+	}
+
+	// The minimum number of quotes, and the requisition's lock before an order
+	// is pointed at it.
+	baseTotal, err := p.baseOf(ctx, tx, money(total), currencyOrBase(win.Currency))
+	rated := !errors.Is(err, ErrNoFXRate)
+	if err != nil && rated {
+		return nil, err
+	}
+	warnings, counted, required, err := p.checkQuorum(ctx, tx, st.id, baseTotal, rated, justification, auditUser)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockRequisition(ctx, tx, deref(st.requisitionID)); err != nil {
+		return nil, err
 	}
 
 	// Budget: explicit wins, else inherit the source requisition's budget.
@@ -970,12 +954,28 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 		return nil, err
 	}
 	for _, l := range poLines {
-		if _, err := tx.Exec(ctx, `INSERT INTO po_lines (po_id, item_id, qty, unit_price) VALUES ($1,$2,$3,$4)`, poID, l.ItemID, l.Qty, l.Price); err != nil {
+		if err := insertPOLine(ctx, tx, poID, l); err != nil {
 			return nil, err
 		}
 	}
 	// Payment terms agreed at award travel onto the PO it raises.
 	if err := applyPOPaymentTerms(ctx, tx, poID, firstTerms(paymentTerms)); err != nil {
+		return nil, err
+	}
+	contractWarn, err := p.awardContractRules(ctx, tx, poID, win.VendorID, currencyOrBase(win.Currency), total, poLines, createdDay, auditUser)
+	if err != nil {
+		return nil, err
+	}
+	warnings = append(warnings, contractWarn...)
+	over, err := p.checkRequisitionOverage(ctx, tx, deref(st.requisitionID), auditUser)
+	if err != nil {
+		return nil, err
+	}
+	warnings = append(warnings, over...)
+	if err := recordAward(ctx, tx, st.id, "single", win.ID, win.VendorID, poID, nil, counted, required, auditUser); err != nil {
+		return nil, err
+	}
+	if err := p.noteIfNotTopScored(ctx, tx, st, []string{win.ID}, auditUser); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE vendors SET open_pos = open_pos + 1 WHERE id::text = $1`, win.VendorID); err != nil {
@@ -985,6 +985,14 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 		UPDATE rfqs SET winner_vendor_id = $2::uuid, status = 'Awarded', awarded_at = $3, award_justification = $4, awarded_quote_id = $5::uuid
 		WHERE id::text = $1`, st.id, win.VendorID, now, justification, win.ID); err != nil {
 		return nil, err
+	}
+	if err := p.queueTenderDecided(ctx, tx, st.id, []string{win.VendorID}, auditUser); err != nil {
+		return nil, err
+	}
+	if status == "Approved" {
+		if err := p.queueOrderApproved(ctx, tx, poID, auditUser); err != nil {
+			return nil, err
+		}
 	}
 	// Advance the source requisition to Ordered, mirroring CreatePurchaseOrder.
 	if st.requisitionID != nil && strings.TrimSpace(*st.requisitionID) != "" {
@@ -1007,5 +1015,9 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return p.GetPurchaseOrder(ctx, poID)
+	po, err := p.GetPurchaseOrder(ctx, poID)
+	if err == nil {
+		po.Warnings = warnings
+	}
+	return po, err
 }

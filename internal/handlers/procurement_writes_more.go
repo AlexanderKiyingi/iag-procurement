@@ -116,12 +116,13 @@ type rfqLineBody struct {
 	Description string  `json:"description"`
 	Qty         float64 `json:"qty"`
 	UOM         string  `json:"uom"`
+	Service     bool    `json:"service"`
 }
 
 func rfqLineInputs(in []rfqLineBody) []repo.RfqLineInput {
 	out := make([]repo.RfqLineInput, 0, len(in))
 	for _, l := range in {
-		out = append(out, repo.RfqLineInput{ItemID: l.ItemID, Description: l.Description, Qty: l.Qty, UOM: l.UOM})
+		out = append(out, repo.RfqLineInput{ItemID: l.ItemID, Description: l.Description, Qty: l.Qty, UOM: l.UOM, Service: l.Service})
 	}
 	return out
 }
@@ -226,6 +227,8 @@ type postInvoiceBody struct {
 	Quantity  *float64 `json:"quantity"`
 	VatAmount float64  `json:"vatAmount"`
 	TaxCode   string   `json:"taxCode"`
+	// The supplier's EFRIS fiscal document number.
+	EfrisNumber string `json:"efrisNumber"`
 }
 
 func (a *API) postInvoice(c *gin.Context) {
@@ -258,7 +261,7 @@ func (a *API) postInvoice(c *gin.Context) {
 	row, err := a.procurement.CreateInvoice(c.Request.Context(),
 		strings.TrimSpace(body.VendorID), poID, body.Amount, strings.TrimSpace(body.Currency),
 		idate, body.InvoiceNo, strings.TrimSpace(body.VarianceResolution), due,
-		repo.InvoiceTax{Quantity: body.Quantity, VatAmount: body.VatAmount, TaxCode: body.TaxCode}, authActorEmail(c))
+		repo.InvoiceTax{Quantity: body.Quantity, VatAmount: body.VatAmount, TaxCode: body.TaxCode, EfrisNumber: body.EfrisNumber}, authActorEmail(c))
 	if mapProcurementErr(c, err) {
 		return
 	}

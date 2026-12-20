@@ -24,6 +24,12 @@ type Procurement struct {
 	// invoiceVariancePct is the PO/invoice difference (percent) tolerated on
 	// approval without a recorded variance resolution.
 	invoiceVariancePct float64
+	overReceiptPct     float64
+
+	// Phase 3 buying rules (controls.go).
+	ctlMu       sync.RWMutex
+	controls    Controls
+	controlsSet bool
 
 	// Desk chains are read from requisition_approval_desks and cached: the
 	// matrix is deployment configuration, not per-request data.
@@ -184,10 +190,12 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 	}
 	currency = currencyOrBase(currency) // blank = platform base (was USD)
 	var total float64
-	for _, ln := range lines {
-		if ln.Qty <= 0 || ln.Price < 0 {
-			return nil, fmt.Errorf("invalid line qty/price")
+	lines = append([]models.PoLine(nil), lines...)
+	for i := range lines {
+		if err := checkPOLine(&lines[i]); err != nil {
+			return nil, err
 		}
+		ln := lines[i]
 		total += ln.Qty * ln.Price
 	}
 
@@ -199,17 +207,27 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	// Lines left at price 0 take the contract's agreed price.
+	if len(extras) > 0 && strings.TrimSpace(extras[0].ContractID) != "" {
+		if err := lockContract(ctx, tx, extras[0].ContractID); err != nil {
+			return nil, err
+		}
+		if lines, total, err = fillAgreedPrices(ctx, tx, strings.TrimSpace(extras[0].ContractID), createdDay, lines); err != nil {
+			return nil, err
+		}
+	}
 	status, err := p.poInitialStatus(ctx, tx, total, currency)
 	if err != nil {
 		return nil, err
 	}
 
-	if suspended, err := supplierSuspended(ctx, tx, vendorID); err != nil {
+	if err := assertSupplierUsable(ctx, tx, vendorID, useOrder); err != nil {
 		return nil, err
-	} else if suspended {
-		return nil, ErrSupplierSuspended
 	}
 	if err := assertRequisitionOrderable(ctx, tx, requisitionID); err != nil {
+		return nil, err
+	}
+	if err := lockRequisition(ctx, tx, requisitionID); err != nil {
 		return nil, err
 	}
 
@@ -230,6 +248,15 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 			return nil, err
 		}
 	}
+	warnings, err := p.contractRulesOnNewOrder(ctx, tx, id, strings.TrimSpace(firstLink(extras).ContractID), currency, total, lines, createdDay, auditUser)
+	if err != nil {
+		return nil, err
+	}
+	over, err := p.checkRequisitionOverage(ctx, tx, requisitionID, auditUser)
+	if err != nil {
+		return nil, err
+	}
+	warnings = append(warnings, over...)
 
 	// Link the PO back to its source requisition and advance the requisition
 	// to "Ordered" so its lifecycle reflects fulfillment (best-effort: only
@@ -241,16 +268,18 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 	}
 
 	for _, ln := range lines {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO po_lines (po_id, item_id, qty, unit_price) VALUES ($1,$2,$3,$4)`,
-			id, ln.ItemID, ln.Qty, ln.Price,
-		); err != nil {
+		if err := insertPOLine(ctx, tx, id, ln); err != nil {
 			return nil, err
 		}
 	}
 
 	if _, err := tx.Exec(ctx, `UPDATE vendors SET open_pos = open_pos + 1 WHERE id = $1`, vendorID); err != nil {
 		return nil, err
+	}
+	if status == "Approved" {
+		if err := p.queueOrderApproved(ctx, tx, id, auditUser); err != nil {
+			return nil, err
+		}
 	}
 
 	if auditUser == "" {
@@ -295,7 +324,9 @@ func (p *Procurement) CreatePurchaseOrder(ctx context.Context, vendorID, title, 
 	// The committed PO read back carries baseTotal and the approval position;
 	// a read failure after commit still returns what was written.
 	if full, err := p.GetPurchaseOrder(ctx, id); err == nil {
+		full.Warnings = warnings
 		return full, nil
 	}
+	out.Warnings = warnings
 	return &out, nil
 }

@@ -35,3 +35,17 @@ func TestPatchRequisitionRejectsBadNextActionDue(t *testing.T) {
 		t.Fatalf("code = %d body = %v", code, out)
 	}
 }
+
+// Bad dates are refused before the repo is touched.
+func TestSpendReportRejectsBadDates(t *testing.T) {
+	a := statusTestAPI()
+	r := gin.New()
+	r.GET("/reports/spend", a.getSpendReport)
+	for _, q := range []string{"from=2026", "to=tomorrow", "from=2026-05-02&to=2026-05-01"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/reports/spend?"+q, nil))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: code = %d, want 400", q, w.Code)
+		}
+	}
+}

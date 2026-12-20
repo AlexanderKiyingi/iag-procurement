@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 
 	"iag-procurement/backend/internal/models"
 )
@@ -131,6 +132,7 @@ type SupplierInvoiceInput struct {
 	InvoiceNo   string
 	Amount      float64
 	VatAmount   float64
+	EfrisNumber string
 	Currency    string
 	InvoiceDate *time.Time
 	DueDate     *time.Time
@@ -197,10 +199,10 @@ func (p *Procurement) SubmitSupplierInvoice(ctx context.Context, vendorID string
 	var id string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO invoices (invoice_no, vendor_id, po_id, amount, currency, status, match_status, invoice_date, due_date,
-		                      vat_amount, submitted_via, supplier_note)
-		VALUES ($1,$2,$3,$4,$5,$6,'',$7,$8,$9,'portal',$10) RETURNING id`,
+		                      vat_amount, submitted_via, supplier_note, efris_number)
+		VALUES ($1,$2,$3,$4,$5,$6,'',$7,$8,$9,'portal',$10,$11) RETURNING id`,
 		in.InvoiceNo, strings.TrimSpace(vendorID), in.PoID, in.Amount, currency, SupplierSubmittedStatus, idate, in.DueDate,
-		in.VatAmount, strings.TrimSpace(in.Note)).Scan(&id); err != nil {
+		in.VatAmount, strings.TrimSpace(in.Note), strings.TrimSpace(in.EfrisNumber)).Scan(&id); err != nil {
 		return nil, err
 	}
 	m, err := p.rematchInvoice(ctx, tx, id)
@@ -279,6 +281,13 @@ func (p *Procurement) reviewSupplierInvoice(ctx context.Context, id, next, note,
 			return nil, err
 		}
 	}
+	msg := MsgInvoiceAccept
+	if next == "Rejected" {
+		msg = MsgInvoiceReturn
+	}
+	if err := p.queueInvoiceMessage(ctx, tx, id, msg, note, actor); err != nil {
+		return nil, err
+	}
 	out, err := scanInvoice(tx.QueryRow(ctx, `SELECT `+invoiceSelectCols+` FROM invoices WHERE id::text = $1`, id))
 	if err != nil {
 		return nil, err
@@ -342,10 +351,10 @@ func (p *Procurement) SubmitDeliveryNote(ctx context.Context, vendorID, poID str
 		return nil, fmt.Errorf("%w: nothing can ship against an order in status %q", ErrConflict, po.status)
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT pl.item_id::text, SUM(pl.qty) - SUM(pl.received_qty)
+		SELECT pl.item_id::text, SUM(pl.qty) - SUM(pl.closed_qty) - SUM(pl.received_qty)
 		       - COALESCE((SELECT SUM(dl.qty) FROM delivery_note_lines dl JOIN delivery_notes dn ON dn.id = dl.delivery_note_id
 		                   WHERE dn.po_id = pl.po_id AND dn.status = 'Submitted' AND dl.item_id = pl.item_id), 0)
-		FROM po_lines pl WHERE pl.po_id::text = $1 GROUP BY pl.po_id, pl.item_id`, poID)
+		FROM po_lines pl WHERE pl.po_id::text = $1 AND pl.item_id IS NOT NULL GROUP BY pl.po_id, pl.item_id`, poID)
 	if err != nil {
 		return nil, err
 	}
@@ -547,25 +556,52 @@ func receiveDeliveryNote(ctx context.Context, tx pgx.Tx, noteID, grnID, vendorID
 	return err
 }
 
-// deliveryNoteGrnLines are a delivery note's lines priced at the order's unit
-// price for the item, for a receipt that takes the note as shipped.
-func deliveryNoteGrnLines(ctx context.Context, tx pgx.Tx, noteID, poID string) ([]models.GrnLine, error) {
+// deliveryNoteGrnLines are a delivery note's lines on the order's lines, for a
+// receipt that takes the note as shipped. A note names items, not order lines:
+// an item ordered on two lines fills the first, then the next. Anything past
+// what is open stays on the last, for the receipt limit to judge.
+func (p *Procurement) deliveryNoteGrnLines(ctx context.Context, tx pgx.Tx, noteID, poID string) ([]models.GrnLine, error) {
+	order, err := p.poReceiptLines(ctx, tx, strings.TrimSpace(poID))
+	if err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `
-		SELECT dl.item_id::text, dl.qty,
-		       COALESCE((SELECT pl.unit_price FROM po_lines pl WHERE pl.po_id::text = $2 AND pl.item_id = dl.item_id ORDER BY pl.id LIMIT 1), 0)
-		FROM delivery_note_lines dl WHERE dl.delivery_note_id::text = $1 ORDER BY dl.line_no`,
-		strings.TrimSpace(noteID), strings.TrimSpace(poID))
+		SELECT item_id::text, qty FROM delivery_note_lines WHERE delivery_note_id::text = $1 ORDER BY line_no`,
+		strings.TrimSpace(noteID))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []models.GrnLine{}
 	for rows.Next() {
-		var l models.GrnLine
-		if err := rows.Scan(&l.ItemID, &l.Qty, &l.UnitPrice); err != nil {
+		var item string
+		var qty decimal.Decimal
+		if err := rows.Scan(&item, &qty); err != nil {
 			return nil, err
 		}
-		out = append(out, l)
+		var on []int
+		for i, o := range order {
+			if o.item == item {
+				on = append(on, i)
+			}
+		}
+		if len(on) == 0 {
+			out = append(out, models.GrnLine{ItemID: item, Qty: qty.InexactFloat64()})
+			continue
+		}
+		for n, i := range on {
+			take := decimal.Min(qty, decimal.Max(order[i].open(), decimal.Zero))
+			if n == len(on)-1 {
+				take = qty
+			}
+			if !take.IsPositive() {
+				continue
+			}
+			id := order[i].id
+			out = append(out, models.GrnLine{PoLineID: &id, ItemID: item, Qty: take.InexactFloat64(), UnitPrice: order[i].price.InexactFloat64()})
+			order[i].received = order[i].received.Add(take)
+			qty = qty.Sub(take)
+		}
 	}
 	return out, rows.Err()
 }
@@ -676,7 +712,7 @@ func (p *Procurement) ListPortalPOs(ctx context.Context, vendorID string, pg Por
 		return out, nil
 	}
 	lrows, err := p.pool.Query(ctx, `
-		SELECT pl.po_id::text, pl.item_id::text, COALESCE(i.name, ''), pl.qty, pl.received_qty, pl.unit_price,
+		SELECT pl.po_id::text, COALESCE(pl.item_id::text, ''), COALESCE(i.name, pl.description), pl.qty, pl.received_qty, pl.unit_price,
 		       COALESCE((SELECT SUM(dl.qty) FROM delivery_note_lines dl JOIN delivery_notes dn ON dn.id = dl.delivery_note_id
 		                 WHERE dn.po_id = pl.po_id AND dn.status = 'Submitted' AND dl.item_id = pl.item_id), 0)
 		FROM po_lines pl LEFT JOIN items i ON i.id = pl.item_id

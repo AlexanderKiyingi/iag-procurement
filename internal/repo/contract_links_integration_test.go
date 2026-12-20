@@ -62,7 +62,7 @@ func TestGovernanceRequisitionConvertedToContract(t *testing.T) {
 	}
 
 	if _, err := p.CreatePurchaseOrder(ctx, vendor.ID, "PO", "UGX", b.ID, req.ID, nil,
-		[]models.PoLine{{Qty: 1, Price: 50_000}}, "t"); !errors.Is(err, ErrConflict) {
+		[]models.PoLine{{Description: "Survey", Qty: 1, Price: 50_000}}, "t"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("PO on converted request err = %v, want ErrConflict", err)
 	}
 	if _, err := p.CreateRfq(ctx, RfqInput{Title: "RFQ", RequisitionID: req.ID, Invited: []string{vendor.ID}}, "t"); !errors.Is(err, ErrConflict) {

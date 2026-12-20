@@ -34,12 +34,30 @@ const (
 	MatchMatched          = "Matched"
 )
 
+// invoiceEnteredBySQL is the person who brought an invoice into the approval
+// flow: the buyer who accepted a portal invoice, else whoever recorded it.
+const invoiceEnteredBySQL = `COALESCE(NULLIF(reviewed_by, ''), created_by)`
+
+// assertNotEnteredBy refuses approval by the person who entered the invoice.
+// One whose entry is not on record can be approved by anyone allowed to.
+func assertNotEnteredBy(ctx context.Context, tx pgx.Tx, id, actor string) error {
+	var enteredBy string
+	if err := tx.QueryRow(ctx, `SELECT `+invoiceEnteredBySQL+` FROM invoices WHERE id::text = $1`, id).Scan(&enteredBy); err != nil {
+		return err
+	}
+	if actorsOverlap(enteredBy, actor) {
+		return fmt.Errorf("%w: you entered this invoice; another person must approve it", ErrForbidden)
+	}
+	return nil
+}
+
 // invoiceSelectCols is the column list every invoice read uses, in the order
 // scanInvoice expects.
 const invoiceSelectCols = `id, COALESCE(invoice_no, ''), invoice_no, vendor_id, po_id, grn_id, amount, amount_paid, currency, status,
 	match_status, invoice_date, payment_date, payment_method, variance_resolution, due_date,
 	quantity, vat_amount, tax_code, received_value, invoiced_to_date, vendor_mismatch, currency_mismatch,
-	approved_at, approved_by, submitted_via, supplier_note, review_note`
+	approved_at, approved_by, submitted_via, supplier_note, review_note,
+	` + invoiceEnteredBySQL + `, efris_number`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -52,7 +70,7 @@ func scanInvoice(r rowScanner) (models.Invoice, error) {
 	if err := r.Scan(&inv.ID, &inv.DocNo, &inv.InvoiceNo, &inv.VendorID, &inv.PoID, &inv.GrnID, &inv.Amount, &inv.AmountPaid,
 		&inv.Currency, &inv.Status, &inv.MatchStatus, &idate, &pdate, &inv.PaymentMethod, &inv.VarianceResolution, &ddate,
 		&inv.Quantity, &inv.VatAmount, &inv.TaxCode, &inv.ReceivedValue, &inv.InvoicedToDate, &inv.VendorMismatch, &inv.CurrencyMismatch,
-		&approvedAt, &inv.ApprovedBy, &inv.SubmittedVia, &inv.SupplierNote, &inv.ReviewNote); err != nil {
+		&approvedAt, &inv.ApprovedBy, &inv.SubmittedVia, &inv.SupplierNote, &inv.ReviewNote, &inv.EnteredBy, &inv.EfrisNumber); err != nil {
 		return inv, err
 	}
 	inv.InvoiceDate = dayStr(idate)
@@ -141,6 +159,19 @@ func (p *Procurement) matchInvoice(ctx context.Context, tx pgx.Tx, invoiceID, ve
 		WHERE g.po_id::text = $1 AND lower(g.status) IN ('posted','received')`, pid).Scan(&m.ReceivedValue); err != nil {
 		return m, err
 	}
+	// Goods sent back are not received: what the supplier may bill is the value
+	// net of returns, and a claim note takes its amount off what was billed.
+	var returned, claimed, claimedQty float64
+	if err := tx.QueryRow(ctx, `SELECT `+sentReturnValueSQL, pid).Scan(&returned); err != nil {
+		return m, err
+	}
+	m.ReceivedValue = math.Max(m.ReceivedValue-returned, 0)
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE(SUM(c.net_amount), 0), COALESCE(SUM(c.quantity), 0)
+		FROM claim_notes c JOIN invoices i ON i.id = c.invoice_id
+		WHERE c.po_id::text = $1 AND i.id::text <> $2 AND lower(i.status) IN `+invoiceBookedSQL, pid, invoiceID).Scan(&claimed, &claimedQty); err != nil {
+		return m, err
+	}
 	if err := tx.QueryRow(ctx, `
 		SELECT id FROM grns WHERE po_id::text = $1 AND lower(status) IN ('posted','received')
 		ORDER BY received_date DESC NULLS LAST, id DESC LIMIT 1`, pid).Scan(&m.GrnID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -154,6 +185,8 @@ func (p *Procurement) matchInvoice(ctx context.Context, tx pgx.Tx, invoiceID, ve
 		Scan(&m.InvoicedToDate, &invoicedQty); err != nil {
 		return m, err
 	}
+	m.InvoicedToDate -= claimed
+	invoicedQty -= claimedQty
 	m.expected = m.ReceivedValue - m.InvoicedToDate
 	tol := p.invoiceVariancePct / 100
 
@@ -347,6 +380,7 @@ func (p *Procurement) enqueueInvoiceReceived(ctx context.Context, tx pgx.Tx, inv
 		Amount: fmt.Sprintf("%.2f", inv.Amount), Currency: currencyOrBase(inv.Currency),
 		PoRef: poRef, DueDate: due, Dept: CanonicalDeptCode(dept),
 		VatAmount: vat, TaxCode: strings.TrimSpace(inv.TaxCode), Quantity: qty,
+		EfrisNumber: strings.TrimSpace(inv.EfrisNumber),
 	})
 	if err != nil {
 		return err

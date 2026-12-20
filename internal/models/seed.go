@@ -46,6 +46,9 @@ type Item struct {
 	// (draft, active, retired).
 	FinanceItemID string `json:"financeItemId,omitempty"`
 	FinanceStatus string `json:"financeStatus,omitempty"`
+	// OverReceiptPct is how far over the ordered quantity this item may be
+	// received; null = the company setting. Set with PUT /items/:id/over-receipt.
+	OverReceiptPct *float64 `json:"overReceiptPct,omitempty"`
 	// Attrs is a caller-owned extension bag (migration 030). Procurement stores
 	// it and hands it back; it never reads it. Raw JSON so this service takes no
 	// position on a shape it does not own.
@@ -69,12 +72,14 @@ type Budget struct {
 // RequisitionLine is one line a requisition asks for (migration 046).
 // EstTotal is Qty × EstUnitPrice.
 type RequisitionLine struct {
-	ID           string  `json:"id"`
-	LineNo       int     `json:"lineNo"`
-	ItemID       string  `json:"itemId"`
-	Description  string  `json:"description"`
-	Qty          float64 `json:"qty"`
-	UOM          string  `json:"uom"`
+	ID          string  `json:"id"`
+	LineNo      int     `json:"lineNo"`
+	ItemID      string  `json:"itemId"`
+	Description string  `json:"description"`
+	Qty         float64 `json:"qty"`
+	UOM         string  `json:"uom"`
+	// Service marks work rather than goods (migration 067).
+	Service      bool    `json:"service,omitempty"`
 	EstUnitPrice float64 `json:"estUnitPrice"`
 	EstTotal     float64 `json:"estTotal"`
 }
@@ -176,6 +181,8 @@ type RfqLine struct {
 	Description string  `json:"description"`
 	Qty         float64 `json:"qty"`
 	UOM         string  `json:"uom"`
+	// Service marks work rather than goods (migration 067).
+	Service bool `json:"service,omitempty"`
 }
 
 // RfqQuote is a vendor quote against an RFQ, entered by a buyer or submitted
@@ -214,10 +221,23 @@ type RfqQuoteLine struct {
 }
 
 type PoLine struct {
+	// ID names the line, for a receipt to say which one it was received on.
+	ID int `json:"id,omitempty"`
+	// ItemID is "" on a service line, which Description names (migration 066).
 	ItemID      string  `json:"itemId"`
+	Description string  `json:"description,omitempty"`
+	UOM         string  `json:"uom,omitempty"`
 	Qty         float64 `json:"qty"`
 	Price       float64 `json:"price"`
 	ReceivedQty float64 `json:"receivedQty"`
+	// MaxQty is the most that may be received on the line in all: Qty plus the
+	// over-receipt percentage. Set on the order list and detail.
+	MaxQty float64 `json:"maxQty,omitempty"`
+	// WorkOrderNum is the maintenance work order this line is for.
+	WorkOrderNum string `json:"workOrderNum,omitempty"`
+	// ClosedQty is the part of Qty a return closed: it will not be delivered
+	// (migration 060). The line expects Qty - ClosedQty.
+	ClosedQty float64 `json:"closedQty,omitempty"`
 }
 
 type Po struct {
@@ -256,6 +276,10 @@ type Po struct {
 	// BaseTotal is Total in the base currency, at the PO's frozen FX rate (or
 	// the current one when it was never stamped). Null when no rate is known.
 	BaseTotal *float64 `json:"baseTotal"`
+	// Warnings are findings from the buying rules that did not stop the order:
+	// off-contract items, and limits that are not enforced yet. Set on create
+	// and award only.
+	Warnings []string `json:"warnings,omitempty"`
 	// Approval is the tiered approval position (same object as
 	// GET /purchase-orders/:id/approval). Omitted where it was not loaded.
 	Approval *POApproval `json:"approval,omitempty"`
@@ -293,14 +317,27 @@ type Grn struct {
 	QCStatus        string `json:"qcStatus"`
 	Warehouse       string `json:"warehouse"`
 	Notes           string `json:"notes"`
+	// Who accepted the work on service lines, and the days it covers.
+	AcceptedBy  string `json:"acceptedBy,omitempty"`
+	AcceptedAt  string `json:"acceptedAt,omitempty"`
+	ServiceFrom string `json:"serviceFrom,omitempty"`
+	ServiceTo   string `json:"serviceTo,omitempty"`
 }
 
 // GrnLine is one received line on a goods receipt; its qty*unitPrice drives
 // proportional budget spend recognition.
 type GrnLine struct {
-	ItemID    string  `json:"itemId"`
-	Qty       float64 `json:"qty"`
-	UnitPrice float64 `json:"unitPrice"`
+	// ID names the received line, for a return to say which one came back.
+	ID int `json:"id,omitempty"`
+	// PoLineID is the order line received (migration 057). Needed only when the
+	// order has the item on more than one open line. Unit price comes from the
+	// order line; UnitPrice is used only on a receipt with no order.
+	PoLineID *int   `json:"poLineId,omitempty"`
+	ItemID   string `json:"itemId"`
+	// Description names a service line; it comes from the order line.
+	Description string  `json:"description,omitempty"`
+	Qty         float64 `json:"qty"`
+	UnitPrice   float64 `json:"unitPrice"`
 }
 
 type Invoice struct {
@@ -340,6 +377,12 @@ type Invoice struct {
 	CurrencyMismatch bool    `json:"currencyMismatch"`
 	ApprovedAt       string  `json:"approvedAt,omitempty"`
 	ApprovedBy       string  `json:"approvedBy,omitempty"`
+	// EnteredBy is who recorded the invoice, or for a supplier's portal invoice
+	// the buyer who accepted it. They cannot approve it (migration 058). Empty
+	// when not known.
+	EnteredBy string `json:"enteredBy,omitempty"`
+	// EfrisNumber is the supplier's EFRIS fiscal document number (migration 059).
+	EfrisNumber string `json:"efrisNumber"`
 	// Migration 047. SubmittedVia is "portal" for an invoice the supplier
 	// submitted (status "Submitted by Supplier" until a buyer accepts or
 	// rejects it), else "buyer". ReviewNote is the buyer's reason on reject.

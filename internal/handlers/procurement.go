@@ -46,11 +46,15 @@ type postPurchaseOrderBody struct {
 	// CMContractID (optional) names a contract-management contract directly.
 	ContractID   string `json:"contractId"`
 	CMContractID string `json:"cmContractId"`
+	// ContractOverrideReason goes with the permission to pass a contract's
+	// price or value limit; see overrideContext.
+	ContractOverrideReason string `json:"contractOverrideReason"`
 }
 
 type poContractBody struct {
-	ContractID   string `json:"contractId"`
-	CMContractID string `json:"cmContractId"`
+	ContractID             string `json:"contractId"`
+	CMContractID           string `json:"cmContractId"`
+	ContractOverrideReason string `json:"contractOverrideReason"`
 }
 
 type contractCMLinkBody struct {
@@ -70,7 +74,11 @@ func (a *API) putPOContract(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	po, err := a.procurement.LinkPOContract(c.Request.Context(), c.Param("id"),
+	ctx, ok := overrideContext(c, body.ContractOverrideReason)
+	if !ok {
+		return
+	}
+	po, err := a.procurement.LinkPOContract(ctx, c.Param("id"),
 		repo.POContractLink{ContractID: body.ContractID, CMContractID: body.CMContractID}, authActorEmail(c))
 	if mapProcurementErr(c, err) {
 		return
@@ -299,8 +307,12 @@ func (a *API) postPurchaseOrder(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "expectedDate must be YYYY-MM-DD"})
 		return
 	}
+	ctx, ok := overrideContext(c, body.ContractOverrideReason)
+	if !ok {
+		return
+	}
 	row, err := a.procurement.CreatePurchaseOrder(
-		c.Request.Context(),
+		ctx,
 		strings.TrimSpace(body.VendorID),
 		strings.TrimSpace(body.Title),
 		body.Currency,
