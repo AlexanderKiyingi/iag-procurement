@@ -164,6 +164,8 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/audit", a.listAudit)
 				// Year summary for the frontend's Reports page.
 				data.GET("/reports/summary", a.getReportsSummary)
+				data.GET("/reports/spend", a.getSpendReport)
+				data.GET("/reports/supplier-scores", a.getSupplierScores)
 			}
 
 			// Budget planning (migration 045). The gates admit planners and
