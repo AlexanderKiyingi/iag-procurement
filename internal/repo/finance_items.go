@@ -183,6 +183,21 @@ func unitsJSON(fi FinanceItem) string {
 }
 
 func refreshFromFinance(ctx context.Context, tx pgx.Tx, id string, fi FinanceItem) error {
+	// Finance locks plain unit changes, so a different unit here means a
+	// base_unit_changed event was missed. Stock and prices are in the stored
+	// unit, so relabelling would misstate them: keep the stored unit.
+	// (First linking of a legacy item by SKU still adopts finance's unit: that
+	// is how old labels get corrected.)
+	var stored string
+	var linked bool
+	if err := tx.QueryRow(ctx, `SELECT uom, finance_item_id IS NOT NULL FROM items WHERE id::text = $1`, id).Scan(&stored, &linked); err != nil {
+		return err
+	}
+	if linked && fi.UOM != "" && strings.TrimSpace(stored) != "" && !strings.EqualFold(strings.TrimSpace(stored), fi.UOM) {
+		log.Printf("procurement: WARNING finance item %s: base unit is %q in finance but %q here; kept — a base_unit_changed event was missed", fi.Code, fi.UOM, stored)
+		fi.UOM = ""
+		fi.HasUnits = false // its factors are in the new unit
+	}
 	if fi.HasUnits {
 		// Finance sends the whole list, so it replaces what is stored. An
 		// event with no units key leaves them alone.

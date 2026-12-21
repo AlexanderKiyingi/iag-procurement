@@ -127,6 +127,12 @@ func (c *Finance) handle(ctx context.Context, raw []byte) error {
 		return c.handlePaymentMade(ctx, env)
 	case financeBudgetUpserted:
 		return c.handleBudgetUpserted(ctx, env)
+	case repo.FinanceBaseUnitChanged:
+		// Before the plain item events: this one rescales.
+		if !c.cfg.FollowItems {
+			return nil
+		}
+		return c.handleBaseUnitChanged(ctx, env)
 	case repo.FinanceItemCreated, repo.FinanceItemUpdatedEvent, repo.FinanceItemStatusChanged:
 		if !c.cfg.FollowItems {
 			return nil
@@ -256,5 +262,28 @@ func (c *Finance) handleStockItem(ctx context.Context, env financeEnvelope) erro
 	if outcome != repo.FinanceItemUpdated {
 		log.Printf("procurement: finance item %s: %s", fi.Code, outcome)
 	}
+	return nil
+}
+
+// handleBaseUnitChanged rescales one item for finance's base unit change. The
+// change_id makes a replay a no-op. A malformed event is logged and dropped.
+func (c *Finance) handleBaseUnitChanged(ctx context.Context, env financeEnvelope) error {
+	var data map[string]any
+	if len(env.Data) > 0 {
+		if err := json.Unmarshal(env.Data, &data); err != nil {
+			log.Printf("procurement: dropping malformed %s %s: %v", env.Type, env.ID, err)
+			return nil
+		}
+	}
+	ch, err := repo.ParseBaseUnitChange(data)
+	if err != nil {
+		log.Printf("procurement: dropping %s %s: %v", env.Type, env.ID, err)
+		return nil
+	}
+	outcome, err := c.repo.ApplyBaseUnitChange(ctx, ch)
+	if err != nil {
+		return err
+	}
+	log.Printf("procurement: finance item %s base unit change %s: %s", ch.Item.Code, ch.ChangeID, outcome)
 	return nil
 }
