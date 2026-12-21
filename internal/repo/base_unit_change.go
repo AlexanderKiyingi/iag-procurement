@@ -117,7 +117,6 @@ func (p *Procurement) ApplyBaseUnitChange(ctx context.Context, ch BaseUnitChange
 	rescale := strings.EqualFold(strings.TrimSpace(curUOM), ch.OldUOM)
 	if !rescale {
 		outcome = BaseUnitNoRescale
-		log.Printf("procurement: WARNING base unit change %s: item %s is in %q here, not %q; nothing rescaled", ch.ChangeID, ch.Item.Code, curUOM, ch.OldUOM)
 	}
 	tag, err := tx.Exec(ctx, `
 		INSERT INTO base_unit_changes (change_id, item_id, old_uom, new_uom, old_per_new, qty_factor, outcome, reason, changed_by, changed_at)
@@ -129,6 +128,9 @@ func (p *Procurement) ApplyBaseUnitChange(ctx context.Context, ch BaseUnitChange
 	}
 	if tag.RowsAffected() == 0 {
 		return BaseUnitReplayed, nil
+	}
+	if !rescale {
+		log.Printf("procurement: WARNING base unit change %s: item %s is in %q here, not %q; nothing rescaled", ch.ChangeID, ch.Item.Code, curUOM, ch.OldUOM)
 	}
 
 	qf, pn := ch.QtyFactor, ch.OldPerNew
