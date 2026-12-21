@@ -168,8 +168,15 @@ func TestResolveItemLine(t *testing.T) {
 	if u, err := ResolveItemLine(ctx, p.pool, it.ID, 4, "L", 1, "purchase"); err != nil || u.BaseQty != 4 || u.Factor != 1 {
 		t.Errorf("lenient: %+v %v", u, err)
 	}
+	// Only the decimal places are wrong: keep the real factor (0.5 bag = 30 kg).
+	if u, err := ResolveItemLine(ctx, p.pool, it.ID, 0.5, "bag", 420000, "purchase"); err != nil || u.BaseQty != 30 || u.Factor != 60 {
+		t.Errorf("half a bag, lenient: %+v %v", u, err)
+	}
 	// ... and refused when strict, without showing a database id.
 	SetUOMStrict(true)
+	if _, err := ResolveItemLine(ctx, p.pool, it.ID, 0.5, "bag", 420000, "purchase"); !errors.Is(err, ErrInvalidArgument) {
+		t.Errorf("half a bag, strict: %v", err)
+	}
 	_, err = ResolveItemLine(ctx, p.pool, it.ID, 4, "L", 1, "purchase")
 	if !errors.Is(err, ErrInvalidArgument) || strings.Contains(err.Error(), it.ID) || !strings.Contains(err.Error(), "Maize") {
 		t.Errorf("strict: %v", err)

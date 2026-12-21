@@ -114,7 +114,17 @@ func ResolveItemLine(ctx context.Context, q querier, itemID string, qty float64,
 			units = nil
 		}
 	}
-	conv, err := uom.Default().Resolve(uom.Item{Base: base, Units: units}, qty, unit, purpose)
+	setup := uom.Item{Base: base, Units: units}
+	conv, err := uom.Default().Resolve(setup, qty, unit, purpose)
+	if err != nil && errors.Is(err, uom.ErrTooManyDecimals) && !uomStrict.Load() {
+		// Only the decimal places are wrong (0.5 bag): keep the real factor
+		// rather than falling back to 1, which would book 0.5 kg for 30 kg.
+		if one, err1 := uom.Default().Resolve(setup, 1, unit, purpose); err1 == nil {
+			log.Printf("procurement: UOM_STRICT off, accepting %v %q for item %q despite its decimal places", qty, unit, name)
+			conv, err = one, nil
+			conv.EnteredQty, conv.BaseQty = qty, uom.Round(qty*one.Factor, 9)
+		}
+	}
 	if err != nil {
 		if uomStrict.Load() {
 			return LineUnits{}, fmt.Errorf("%w: %s: %s", ErrInvalidArgument, name, err.Error())
