@@ -59,6 +59,14 @@ type Config struct {
 	// stock item. Off by default; switch on, then have finance resend its
 	// list (POST /v1/admin/stock-items/republish on finance).
 	FollowItems bool
+	// InvoicesInFinance: supplier bills are entered in Finance (accounts
+	// payable), so POST /api/v1/invoices answers 409
+	// (PROCUREMENT_INVOICES_IN_FINANCE=true). Reads, edits of existing
+	// invoices and supplier-portal submissions are unchanged. Off by default.
+	InvoicesInFinance bool
+	// UOMStrict refuses a line unit that does not convert to the item's base
+	// unit (UOM_STRICT=true). Off, it is accepted at factor 1 and logged.
+	UOMStrict bool
 
 	KafkaFleetTopic       string
 	KafkaFinanceTopic     string
@@ -211,6 +219,8 @@ func Load() (*Config, error) {
 		LowStockRequisitions:  strings.EqualFold(os.Getenv("PROCUREMENT_LOW_STOCK_REQUISITIONS"), "true"),
 		LowStockDept:          strings.TrimSpace(os.Getenv("PROCUREMENT_LOW_STOCK_DEPT")),
 		FollowItems:           strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_FOLLOW_ITEMS")), "true"),
+		InvoicesInFinance:     strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_INVOICES_IN_FINANCE")), "true"),
+		UOMStrict:             strings.EqualFold(strings.TrimSpace(os.Getenv("UOM_STRICT")), "true"),
 		KafkaFleetTopic:       getenv("KAFKA_FLEET_TOPIC", "iag.fleet"),
 		KafkaFinanceTopic:     getenv("KAFKA_FINANCE_TOPIC", "iag.finance"),
 		KafkaConsumerGroup:    getenv("KAFKA_CONSUMER_GROUP", "iag.procurement.commercial"),

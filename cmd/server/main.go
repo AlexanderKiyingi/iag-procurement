@@ -159,6 +159,7 @@ func main() {
 	procurementRepo.SetApprovalThreshold(cfg.ApprovalThreshold)
 	procurementRepo.SetInvoiceVarianceTolerance(cfg.InvoiceVariancePct)
 	procurementRepo.SetOverReceiptTolerance(cfg.OverReceiptPct)
+	repo.SetUOMStrict(cfg.UOMStrict)
 	procurementRepo.SetControls(repo.ControlsFromEnv())
 	notifySvc.SetOrderFile(procurementRepo.IssuedLPOFile)
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
@@ -198,8 +199,20 @@ func insertGrnLines(ctx context.Context, tx pgx.Tx, grnID string, lines []models
 				return fmt.Errorf("%w: a received line names no item", ErrInvalidArgument)
 			}
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO grn_lines (grn_id, item_id, qty, unit_price, po_line_id, description) VALUES ($1,NULLIF($2,'')::uuid,$3,$4,$5,$6)`,
-			grnID, item, ln.Qty, ln.UnitPrice, ln.PoLineID, service); err != nil {
+		// The received unit (blank = the item's base unit) is converted to the
+		// base unit; the entered figures are kept beside it (migration 070).
+		qty, price, enteredQty, enteredUOM, factor := ln.Qty, ln.UnitPrice, ln.Qty, canonicalUnit(ln.UOM), 1.0
+		if item != "" {
+			u, err := ResolveItemLine(ctx, tx, item, ln.Qty, ln.UOM, ln.UnitPrice, uom.Purchase)
+			if err != nil {
+				return err
+			}
+			qty, price, enteredQty, enteredUOM, factor = u.BaseQty, u.BasePrice, u.EnteredQty, u.EnteredUOM, u.Factor
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO grn_lines (grn_id, item_id, qty, unit_price, po_line_id, description, entered_qty, entered_uom, uom_factor, entered_unit_price)
+			VALUES ($1,NULLIF($2,'')::uuid,$3,$4,$5,$6,$7,$8,$9,$10)`,
+			grnID, item, qty, price, ln.PoLineID, service, enteredQty, enteredUOM, factor, ln.UnitPrice); err != nil {
 			return err
 		}
 	}
@@ -208,12 +221,12 @@ func insertGrnLines(ctx context.Context, tx pgx.Tx, grnID string, lines []models
 
 // loadGrnLines reads a receipt's lines as stored.
 func loadGrnLines(ctx context.Context, q querier, grnID string) ([]models.GrnLine, error) {
-	rows, err := q.Query(ctx, `SELECT COALESCE(item_id::text, ''), description, qty, unit_price, po_line_id, id FROM grn_lines WHERE grn_id = $1 ORDER BY id`, grnID)
+	rows, err := q.Query(ctx, `SELECT COALESCE(item_id::text, ''), description, qty, unit_price, po_line_id, id, entered_qty, entered_uom, uom_factor FROM grn_lines WHERE grn_id = $1 ORDER BY id`, grnID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (l models.GrnLine, err error) {
-		err = r.Scan(&l.ItemID, &l.Description, &l.Qty, &l.UnitPrice, &l.PoLineID, &l.ID)
+		err = r.Scan(&l.ItemID, &l.Description, &l.Qty, &l.UnitPrice, &l.PoLineID, &l.ID, &l.EnteredQty, &l.EnteredUOM, &l.UOMFactor)
 		return
 	})
 }

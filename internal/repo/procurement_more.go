@@ -92,6 +92,7 @@ func (p *Procurement) CreateVendor(ctx context.Context, name, logo, category, co
 func (p *Procurement) CreateItem(ctx context.Context, sku, name, category, uom string, stock, reorder, lastPrice float64, currency, preferredVendorID string, attrs json.RawMessage, auditUser string) (*models.Item, error) {
 	sku = strings.TrimSpace(sku)
 	name = strings.TrimSpace(name)
+	uom = canonicalUnit(uom) // a known label is stored as its catalogue code
 	if sku == "" || name == "" {
 		return nil, fmt.Errorf("%w: sku and name are required", ErrInvalidArgument)
 	}

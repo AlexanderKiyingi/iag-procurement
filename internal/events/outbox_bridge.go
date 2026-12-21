@@ -3,8 +3,10 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"github.com/google/uuid"
 	"github.com/segmentio/kafka-go"
 	"github.com/shopspring/decimal"
@@ -119,6 +121,10 @@ func BuildInvoiceReceived(in InvoiceReceived) (key string, payload []byte, err e
 	}
 	if in.Quantity != "" {
 		data["quantity"] = in.Quantity
+		// Finance matches on base_quantity, the quantity in the item's base
+		// unit. Procurement stores and sums quantities in the base unit, so it
+		// is the same figure; it is named so the unit is never guessed.
+		data["base_quantity"] = in.Quantity
 	}
 	if in.EfrisNumber != "" {
 		data["efrisNumber"] = in.EfrisNumber
@@ -200,6 +206,12 @@ func BuildGrnPosted(g GrnPosted) (key string, payload []byte, err error) {
 	}
 	if g.Quantity != "" {
 		data["quantity"] = g.Quantity
+		// Quantity is summed from stored line quantities, which are in the
+		// item's base unit; finance matches on base_quantity (see invoice).
+		data["base_quantity"] = g.Quantity
+		if u := commonUnit(g.Lines); u != "" {
+			data["uom"] = u
+		}
 	}
 	if len(g.Lines) > 0 {
 		raw := make([]map[string]any, 0, len(g.Lines))
@@ -208,7 +220,7 @@ func BuildGrnPosted(g GrnPosted) (key string, payload []byte, err error) {
 			if uom == "" {
 				uom = "ea"
 			}
-			line := map[string]any{"sku": l.SKU, "qty": l.Qty, "uom": uom}
+			line := map[string]any{"sku": l.SKU, "qty": l.Qty, "base_qty": l.Qty, "uom": uom}
 			if l.FinanceItemID != "" {
 				line["finance_item_id"] = l.FinanceItemID
 			}
@@ -492,4 +504,30 @@ func (p *Publisher) DispatchOutbox(ctx context.Context, row outbox.Row) error {
 			{Key: "ce-source", Value: []byte(Source)},
 		},
 	})
+}
+
+// unitLine is anything with a line unit.
+type unitLine interface{ unit() string }
+
+func (l GrnPostedLine) unit() string    { return l.UOM }
+func (l ReturnPostedLine) unit() string { return l.UOM }
+
+// commonUnit is the catalogue code of the unit every line shares, or "" when
+// the lines differ or have none (a total in mixed units has no unit).
+func commonUnit[T unitLine](lines []T) string {
+	out := ""
+	for _, l := range lines {
+		u := strings.TrimSpace(l.unit())
+		if u == "" {
+			return ""
+		}
+		if c, ok := uom.Default().Canonical(u); ok {
+			u = c
+		}
+		if out != "" && out != u {
+			return ""
+		}
+		out = u
+	}
+	return out
 }

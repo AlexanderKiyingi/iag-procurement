@@ -231,7 +231,15 @@ type postInvoiceBody struct {
 	EfrisNumber string `json:"efrisNumber"`
 }
 
+// invoicesInFinanceMsg is what a new invoice gets while bills are entered in
+// Finance (PROCUREMENT_INVOICES_IN_FINANCE).
+const invoicesInFinanceMsg = "Supplier bills are entered in Finance. Open Bills in the Finance app and choose From purchase order, or Direct bill."
+
 func (a *API) postInvoice(c *gin.Context) {
+	if a.cfg != nil && a.cfg.InvoicesInFinance {
+		c.JSON(http.StatusConflict, gin.H{"error": invoicesInFinanceMsg, "code": "invoices_in_finance"})
+		return
+	}
 	if a.procurement == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
 		return
