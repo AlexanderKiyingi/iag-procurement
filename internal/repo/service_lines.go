@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"github.com/jackc/pgx/v5"
 
 	"iag-procurement/backend/internal/events"
@@ -22,7 +23,10 @@ func checkPOLine(ln *models.PoLine) error {
 	ln.ItemID, ln.Description = strings.TrimSpace(ln.ItemID), strings.TrimSpace(ln.Description)
 	ln.UOM, ln.WorkOrderNum = strings.TrimSpace(ln.UOM), strings.TrimSpace(ln.WorkOrderNum)
 	if ln.ItemID != "" {
-		ln.Description, ln.UOM = "", ""
+		// The line takes its name from the item. Its UOM is kept: it names the
+		// unit Qty and Price are entered in (blank = the item's base unit) and
+		// insertPOLine converts it.
+		ln.Description = ""
 	} else if ln.Description == "" {
 		return fmt.Errorf("%w: each line needs an item, or a description of the service", ErrInvalidArgument)
 	}
@@ -32,11 +36,40 @@ func checkPOLine(ln *models.PoLine) error {
 	return nil
 }
 
+// poLineStore is an order line as written: qty and price in the item's base
+// unit, the entered figures beside them (migration 070).
+type poLineStore struct {
+	qty, price, enteredQty, enteredPrice, factor float64
+	uom, enteredUOM                              string
+}
+
+// poLineUnits works out what to store for a line. An item line is converted
+// from the unit it was entered in; a service line keeps its free-text unit
+// (a known label is canonicalised).
+func poLineUnits(ctx context.Context, q querier, ln models.PoLine) (poLineStore, error) {
+	if strings.TrimSpace(ln.ItemID) == "" {
+		u := canonicalUnit(ln.UOM)
+		return poLineStore{qty: ln.Qty, price: ln.Price, enteredQty: ln.Qty, enteredPrice: ln.Price, factor: 1, uom: u, enteredUOM: u}, nil
+	}
+	u, err := ResolveItemLine(ctx, q, ln.ItemID, ln.Qty, ln.UOM, ln.Price, uom.Purchase)
+	if err != nil {
+		return poLineStore{}, err
+	}
+	// An item line's unit is the item's: the column stays blank, as before.
+	return poLineStore{qty: u.BaseQty, price: u.BasePrice, enteredQty: u.EnteredQty, enteredPrice: u.EnteredPrice, factor: u.Factor, enteredUOM: u.EnteredUOM}, nil
+}
+
 func insertPOLine(ctx context.Context, tx pgx.Tx, poID string, ln models.PoLine) error {
-	_, err := tx.Exec(ctx, `
-		INSERT INTO po_lines (po_id, item_id, qty, unit_price, description, uom, work_order_num)
-		VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7)`,
-		poID, ln.ItemID, ln.Qty, ln.Price, ln.Description, ln.UOM, ln.WorkOrderNum)
+	s, err := poLineUnits(ctx, tx, ln)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO po_lines (po_id, item_id, qty, unit_price, description, uom, work_order_num,
+		                      entered_qty, entered_uom, uom_factor, entered_unit_price)
+		VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+		poID, ln.ItemID, s.qty, s.price, ln.Description, s.uom, ln.WorkOrderNum,
+		s.enteredQty, s.enteredUOM, s.factor, s.enteredPrice)
 	return err
 }
 

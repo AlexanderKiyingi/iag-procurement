@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"github.com/jackc/pgx/v5"
 
 	"iag-procurement/backend/internal/models"
@@ -82,12 +83,14 @@ func replaceRequisitionLines(ctx context.Context, tx pgx.Tx, reqID string, lines
 	}
 	for i, l := range lines {
 		item := strings.TrimSpace(l.ItemID)
-		desc, uom := strings.TrimSpace(l.Description), strings.TrimSpace(l.UOM)
+		desc, unit := strings.TrimSpace(l.Description), strings.TrimSpace(l.UOM)
+		qty, price := l.Qty, l.EstUnitPrice
+		enteredQty, enteredUOM, factor, enteredPrice := l.Qty, canonicalUnit(unit), 1.0, l.EstUnitPrice
 		if item != "" {
-			var name, itemUOM string
-			err := tx.QueryRow(ctx, `SELECT name, uom FROM items WHERE id::text = $1`, item).Scan(&name, &itemUOM)
+			var name string
+			err := tx.QueryRow(ctx, `SELECT name FROM items WHERE id::text = $1`, item).Scan(&name)
 			if errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("%w: line %d: item %s does not exist", ErrInvalidArgument, i+1, item)
+				return fmt.Errorf("%w: line %d: that item does not exist", ErrInvalidArgument, i+1)
 			}
 			if err != nil {
 				return err
@@ -95,14 +98,23 @@ func replaceRequisitionLines(ctx context.Context, tx pgx.Tx, reqID string, lines
 			if desc == "" {
 				desc = name
 			}
-			if uom == "" {
-				uom = itemUOM
+			// Quantity and estimate are entered in unit (blank = the item's
+			// base unit) and stored in the base unit.
+			u, err := ResolveItemLine(ctx, tx, item, l.Qty, unit, l.EstUnitPrice, uom.Purchase)
+			if err != nil {
+				return fmt.Errorf("line %d: %w", i+1, err)
 			}
+			qty, price, unit = u.BaseQty, u.BasePrice, u.BaseUOM
+			enteredQty, enteredUOM, factor, enteredPrice = u.EnteredQty, u.EnteredUOM, u.Factor, u.EnteredPrice
+		} else {
+			unit = enteredUOM
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO requisition_lines (requisition_id, line_no, item_id, description, qty, uom, est_unit_price, service)
-			VALUES ($1::uuid, $2, NULLIF($3, '')::uuid, $4, $5, $6, $7, $8)`,
-			reqID, i+1, item, desc, l.Qty, uom, l.EstUnitPrice, l.Service && item == ""); err != nil {
+			INSERT INTO requisition_lines (requisition_id, line_no, item_id, description, qty, uom, est_unit_price, service,
+			                               entered_qty, entered_uom, uom_factor, entered_est_unit_price)
+			VALUES ($1::uuid, $2, NULLIF($3, '')::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			reqID, i+1, item, desc, qty, unit, price, l.Service && item == "",
+			enteredQty, enteredUOM, factor, enteredPrice); err != nil {
 			return err
 		}
 	}
@@ -123,7 +135,8 @@ func attachRequisitionLines(ctx context.Context, q querier, rs []*models.Requisi
 		byID[r.ID] = append(byID[r.ID], r)
 	}
 	rows, err := q.Query(ctx, `
-		SELECT requisition_id::text, id::text, line_no, COALESCE(item_id::text, ''), description, qty::float8, uom, est_unit_price::float8, service
+		SELECT requisition_id::text, id::text, line_no, COALESCE(item_id::text, ''), description, qty::float8, uom, est_unit_price::float8, service,
+		       entered_qty::float8, entered_uom, uom_factor::float8, entered_est_unit_price::float8
 		FROM requisition_lines WHERE requisition_id = ANY($1::text[]::uuid[])
 		ORDER BY requisition_id, line_no`, ids)
 	if err != nil {
@@ -133,7 +146,8 @@ func attachRequisitionLines(ctx context.Context, q querier, rs []*models.Requisi
 	for rows.Next() {
 		var reqID string
 		var l models.RequisitionLine
-		if err := rows.Scan(&reqID, &l.ID, &l.LineNo, &l.ItemID, &l.Description, &l.Qty, &l.UOM, &l.EstUnitPrice, &l.Service); err != nil {
+		if err := rows.Scan(&reqID, &l.ID, &l.LineNo, &l.ItemID, &l.Description, &l.Qty, &l.UOM, &l.EstUnitPrice, &l.Service,
+			&l.EnteredQty, &l.EnteredUOM, &l.UOMFactor, &l.EnteredEstPrice); err != nil {
 			return err
 		}
 		l.EstTotal = math.Round(l.Qty*l.EstUnitPrice*100) / 100
@@ -168,8 +182,12 @@ func requisitionRfqLines(ctx context.Context, tx pgx.Tx, reqID string) ([]RfqLin
 // sameRequisitionLines reports whether lines match what is stored, so a form
 // that sends the lines back unchanged is not taken for an edit.
 func sameRequisitionLines(ctx context.Context, tx pgx.Tx, reqID string, lines []RequisitionLineInput) (bool, error) {
+	// A form may send back the lines as typed (entered) or as it read them
+	// (base unit); either is unchanged.
 	rows, err := tx.Query(ctx, `
-		SELECT COALESCE(item_id::text, ''), description, qty::float8, uom, est_unit_price::float8, service
+		SELECT COALESCE(item_id::text, ''), description, qty::float8, uom, est_unit_price::float8, service,
+		       COALESCE(entered_qty, qty)::float8, COALESCE(NULLIF(entered_uom, ''), uom),
+		       COALESCE(entered_est_unit_price, est_unit_price)::float8
 		FROM requisition_lines WHERE requisition_id = $1::uuid ORDER BY line_no`, reqID)
 	if err != nil {
 		return false, err
@@ -177,10 +195,10 @@ func sameRequisitionLines(ctx context.Context, tx pgx.Tx, reqID string, lines []
 	defer rows.Close()
 	i := 0
 	for rows.Next() {
-		var item, desc, uom string
-		var qty, price float64
+		var item, desc, unit, enteredUnit string
+		var qty, price, enteredQty, enteredPrice float64
 		var service bool
-		if err := rows.Scan(&item, &desc, &qty, &uom, &price, &service); err != nil {
+		if err := rows.Scan(&item, &desc, &qty, &unit, &price, &service, &enteredQty, &enteredUnit, &enteredPrice); err != nil {
 			return false, err
 		}
 		if i >= len(lines) {
@@ -188,15 +206,22 @@ func sameRequisitionLines(ctx context.Context, tx pgx.Tx, reqID string, lines []
 		}
 		l := lines[i]
 		i++
-		if strings.TrimSpace(l.ItemID) != item || l.Qty != qty || l.EstUnitPrice != price || (l.Service && item == "") != service {
+		if strings.TrimSpace(l.ItemID) != item || (l.Service && item == "") != service {
+			return false, nil
+		}
+		asBase := l.Qty == qty && l.EstUnitPrice == price
+		asEntered := l.Qty == enteredQty && l.EstUnitPrice == enteredPrice
+		if !asBase && !asEntered {
 			return false, nil
 		}
 		// A blank description or unit was filled from the item on save.
 		if d := strings.TrimSpace(l.Description); d != "" && d != desc {
 			return false, nil
 		}
-		if u := strings.TrimSpace(l.UOM); u != "" && u != uom {
-			return false, nil
+		if u := canonicalUnit(l.UOM); u != "" {
+			if !(asBase && u == canonicalUnit(unit)) && !(asEntered && u == canonicalUnit(enteredUnit)) {
+				return false, nil
+			}
 		}
 	}
 	return i == len(lines), rows.Err()

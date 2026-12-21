@@ -1,6 +1,10 @@
 package models
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/alvor-technologies/iag-platform-go/uom"
+)
 
 // JSON field names match procurement-web/lib/types.ts (SeedData).
 
@@ -49,6 +53,10 @@ type Item struct {
 	// OverReceiptPct is how far over the ordered quantity this item may be
 	// received; null = the company setting. Set with PUT /items/:id/over-receipt.
 	OverReceiptPct *float64 `json:"overReceiptPct,omitempty"`
+	// Units are the alternate units finance lists for the item (1 bag = 60 kg;
+	// migration 070); PurchaseUnit is the unit to pre-fill on a purchase line.
+	Units        []uom.ItemUnit `json:"units,omitempty"`
+	PurchaseUnit string         `json:"purchaseUnit,omitempty"`
 	// Attrs is a caller-owned extension bag (migration 030). Procurement stores
 	// it and hands it back; it never reads it. Raw JSON so this service takes no
 	// position on a shape it does not own.
@@ -82,6 +90,12 @@ type RequisitionLine struct {
 	Service      bool    `json:"service,omitempty"`
 	EstUnitPrice float64 `json:"estUnitPrice"`
 	EstTotal     float64 `json:"estTotal"`
+	// Qty, UOM and EstUnitPrice above are in the item's base unit. These keep
+	// what was typed (migration 070); absent on lines written before it.
+	EnteredQty      *float64 `json:"enteredQty,omitempty"`
+	EnteredUOM      string   `json:"enteredUom,omitempty"`
+	UOMFactor       float64  `json:"uomFactor,omitempty"`
+	EnteredEstPrice *float64 `json:"enteredEstUnitPrice,omitempty"`
 }
 
 type Requisition struct {
@@ -233,6 +247,13 @@ type PoLine struct {
 	// MaxQty is the most that may be received on the line in all: Qty plus the
 	// over-receipt percentage. Set on the order list and detail.
 	MaxQty float64 `json:"maxQty,omitempty"`
+	// Qty and Price are in the item's base unit on an item line; these keep
+	// what was typed (migration 070). On input, UOM names the unit Qty and
+	// Price are in; blank means the base unit.
+	EnteredQty   *float64 `json:"enteredQty,omitempty"`
+	EnteredUOM   string   `json:"enteredUom,omitempty"`
+	UOMFactor    float64  `json:"uomFactor,omitempty"`
+	EnteredPrice *float64 `json:"enteredPrice,omitempty"`
 	// WorkOrderNum is the maintenance work order this line is for.
 	WorkOrderNum string `json:"workOrderNum,omitempty"`
 	// ClosedQty is the part of Qty a return closed: it will not be delivered
@@ -345,6 +366,13 @@ type GrnLine struct {
 	Description string  `json:"description,omitempty"`
 	Qty         float64 `json:"qty"`
 	UnitPrice   float64 `json:"unitPrice"`
+	// UOM is the unit Qty (and UnitPrice) are entered in on input; blank means
+	// the item's base unit. Stored Qty is in the base unit (migration 070).
+	UOM        string   `json:"uom,omitempty"`
+	EnteredQty *float64 `json:"enteredQty,omitempty"`
+	// EnteredUOM and UOMFactor are output only: what was typed and its factor.
+	EnteredUOM string  `json:"enteredUom,omitempty"`
+	UOMFactor  float64 `json:"uomFactor,omitempty"`
 }
 
 type Invoice struct {

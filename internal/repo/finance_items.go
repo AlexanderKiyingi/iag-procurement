@@ -2,11 +2,13 @@ package repo
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"strings"
 
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -39,6 +41,11 @@ type FinanceItem struct {
 	UOM      string
 	Category string // finance's category code, used only when creating
 	Status   string // draft | active | retired
+	// Units are the item's alternate units (1 bag = 60 base units). HasUnits
+	// is false when the event carried no units key: stored units are then
+	// left alone.
+	Units    []uom.ItemUnit
+	HasUnits bool
 }
 
 // ParseFinanceItem reads a finance.stock_item.* payload. An event with no
@@ -53,6 +60,9 @@ func ParseFinanceItem(data map[string]any) (FinanceItem, error) {
 	fi := FinanceItem{
 		ID: id, Code: str("code"), Name: str("name"), UOM: str("uom"),
 		Category: str("category_code"), Status: strings.ToLower(str("status")),
+	}
+	if fi.Units, fi.HasUnits, err = ParseItemUnits(data); err != nil {
+		return FinanceItem{}, err
 	}
 	if fi.Code == "" {
 		return FinanceItem{}, fmt.Errorf("%w: finance stock item %s has no code", ErrInvalidArgument, id)
@@ -134,9 +144,9 @@ func (p *Procurement) ApplyFinanceItem(ctx context.Context, fi FinanceItem) (str
 			return FinanceItemWaiting, nil
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO items (sku, name, category, uom, currency, finance_item_id, finance_status)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			fi.Code, fi.Name, fi.Category, uomOrDefault(fi.UOM), BaseCurrency(), fi.ID, fi.Status,
+			INSERT INTO items (sku, name, category, uom, currency, finance_item_id, finance_status, units)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)`,
+			fi.Code, fi.Name, fi.Category, uomOrDefault(fi.UOM), BaseCurrency(), fi.ID, fi.Status, unitsJSON(fi),
 		); err != nil {
 			return "", err
 		}
@@ -160,7 +170,27 @@ func uomOrDefault(u string) string {
 	return u
 }
 
+// unitsJSON is the units column value for an item event: its units, or "[]".
+func unitsJSON(fi FinanceItem) string {
+	if len(fi.Units) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(fi.Units)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
 func refreshFromFinance(ctx context.Context, tx pgx.Tx, id string, fi FinanceItem) error {
+	if fi.HasUnits {
+		// Finance sends the whole list, so it replaces what is stored. An
+		// event with no units key leaves them alone.
+		if _, err := tx.Exec(ctx, `UPDATE items SET units = $2::jsonb WHERE id::text = $1 AND units IS DISTINCT FROM $2::jsonb`,
+			id, unitsJSON(fi)); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec(ctx, `
 		UPDATE items
 		SET finance_item_id = $2, sku = $3, name = $4,

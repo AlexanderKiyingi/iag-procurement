@@ -86,7 +86,7 @@ func (p *Procurement) ListItems(ctx context.Context, limit, offset int, q string
 	rows, err := p.pool.Query(ctx, `
 		SELECT id, sku, name, category, uom, stock, reorder, last_price, currency,
 		       COALESCE(preferred_vendor_id::text, ''), attrs,
-		       COALESCE(finance_item_id::text, ''), finance_status, over_receipt_pct::float8
+		       COALESCE(finance_item_id::text, ''), finance_status, over_receipt_pct::float8, units
 		FROM items `+where+`ORDER BY id LIMIT `+lp+` OFFSET `+op, args...)
 	if err != nil {
 		return nil, err
@@ -95,11 +95,13 @@ func (p *Procurement) ListItems(ctx context.Context, limit, offset int, q string
 	out := []models.Item{}
 	for rows.Next() {
 		var it models.Item
+		var rawUnits []byte
 		if err := rows.Scan(&it.ID, &it.SKU, &it.Name, &it.Category, &it.UOM, &it.Stock, &it.Reorder,
 			&it.LastPrice, &it.Currency, &it.PreferredVendor, &it.Attrs,
-			&it.FinanceItemID, &it.FinanceStatus, &it.OverReceiptPct); err != nil {
+			&it.FinanceItemID, &it.FinanceStatus, &it.OverReceiptPct, &rawUnits); err != nil {
 			return nil, err
 		}
+		setItemUnits(&it, rawUnits)
 		out = append(out, it)
 	}
 	return out, rows.Err()
@@ -184,7 +186,8 @@ func (p *Procurement) ListPurchaseOrders(ctx context.Context, limit, offset int,
 
 	// Attach lines for the page in one query.
 	lineRows, err := p.pool.Query(ctx, `
-		SELECT pl.po_id, pl.id, COALESCE(pl.item_id::text, ''), pl.description, pl.uom, pl.work_order_num, pl.qty, pl.unit_price, pl.received_qty, (`+poLineLimitSQL+`)::float8, pl.closed_qty
+		SELECT pl.po_id, pl.id, COALESCE(pl.item_id::text, ''), pl.description, pl.uom, pl.work_order_num, pl.qty, pl.unit_price, pl.received_qty, (`+poLineLimitSQL+`)::float8, pl.closed_qty,
+		       pl.entered_qty, pl.entered_uom, pl.uom_factor, pl.entered_unit_price
 		FROM po_lines pl LEFT JOIN items i ON i.id = pl.item_id WHERE pl.po_id = ANY($1) ORDER BY pl.po_id, pl.id`, ids, decimal.NewFromFloat(p.overReceiptPct))
 	if err != nil {
 		return nil, err
@@ -194,7 +197,8 @@ func (p *Procurement) ListPurchaseOrders(ctx context.Context, limit, offset int,
 	for lineRows.Next() {
 		var poID string
 		var ln models.PoLine
-		if err := lineRows.Scan(&poID, &ln.ID, &ln.ItemID, &ln.Description, &ln.UOM, &ln.WorkOrderNum, &ln.Qty, &ln.Price, &ln.ReceivedQty, &ln.MaxQty, &ln.ClosedQty); err != nil {
+		if err := lineRows.Scan(&poID, &ln.ID, &ln.ItemID, &ln.Description, &ln.UOM, &ln.WorkOrderNum, &ln.Qty, &ln.Price, &ln.ReceivedQty, &ln.MaxQty, &ln.ClosedQty,
+			&ln.EnteredQty, &ln.EnteredUOM, &ln.UOMFactor, &ln.EnteredPrice); err != nil {
 			return nil, err
 		}
 		byPO[poID] = append(byPO[poID], ln)
@@ -244,7 +248,8 @@ func (p *Procurement) GetPurchaseOrder(ctx context.Context, id string) (*models.
 	po.Items = []models.PoLine{}
 
 	lineRows, err := p.pool.Query(ctx, `
-		SELECT pl.id, COALESCE(pl.item_id::text, ''), pl.description, pl.uom, pl.work_order_num, pl.qty, pl.unit_price, pl.received_qty, (`+poLineLimitSQL+`)::float8, pl.closed_qty
+		SELECT pl.id, COALESCE(pl.item_id::text, ''), pl.description, pl.uom, pl.work_order_num, pl.qty, pl.unit_price, pl.received_qty, (`+poLineLimitSQL+`)::float8, pl.closed_qty,
+		       pl.entered_qty, pl.entered_uom, pl.uom_factor, pl.entered_unit_price
 		FROM po_lines pl LEFT JOIN items i ON i.id = pl.item_id WHERE pl.po_id = $1 ORDER BY pl.id`, id, decimal.NewFromFloat(p.overReceiptPct))
 	if err != nil {
 		return nil, err
@@ -252,7 +257,8 @@ func (p *Procurement) GetPurchaseOrder(ctx context.Context, id string) (*models.
 	defer lineRows.Close()
 	for lineRows.Next() {
 		var ln models.PoLine
-		if err := lineRows.Scan(&ln.ID, &ln.ItemID, &ln.Description, &ln.UOM, &ln.WorkOrderNum, &ln.Qty, &ln.Price, &ln.ReceivedQty, &ln.MaxQty, &ln.ClosedQty); err != nil {
+		if err := lineRows.Scan(&ln.ID, &ln.ItemID, &ln.Description, &ln.UOM, &ln.WorkOrderNum, &ln.Qty, &ln.Price, &ln.ReceivedQty, &ln.MaxQty, &ln.ClosedQty,
+			&ln.EnteredQty, &ln.EnteredUOM, &ln.UOMFactor, &ln.EnteredPrice); err != nil {
 			return nil, err
 		}
 		po.Items = append(po.Items, ln)

@@ -25,6 +25,11 @@ func (p *Procurement) UpdateItem(
 	attrs json.RawMessage,
 	auditUser string,
 ) (*models.Item, error) {
+	if uom != nil {
+		// A known label is stored as its catalogue code (KGS → kg).
+		c := canonicalUnit(*uom)
+		uom = &c
+	}
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return nil, fmt.Errorf("%w: id is required", ErrInvalidArgument)
@@ -99,14 +104,16 @@ func (p *Procurement) UpdateItem(
 
 	var out models.Item
 	var prefOut *string
+	var rawUnits []byte
 	if err := tx.QueryRow(ctx, `
 		SELECT id, sku, name, category, uom, stock, reorder, last_price, currency, preferred_vendor_id, attrs,
-		       COALESCE(finance_item_id::text, ''), finance_status, over_receipt_pct::float8
+		       COALESCE(finance_item_id::text, ''), finance_status, over_receipt_pct::float8, units
 		FROM items WHERE id = $1`, id,
 	).Scan(&out.ID, &out.SKU, &out.Name, &out.Category, &out.UOM, &out.Stock, &out.Reorder, &out.LastPrice, &out.Currency, &prefOut, &out.Attrs,
-		&out.FinanceItemID, &out.FinanceStatus, &out.OverReceiptPct); err != nil {
+		&out.FinanceItemID, &out.FinanceStatus, &out.OverReceiptPct, &rawUnits); err != nil {
 		return nil, err
 	}
+	setItemUnits(&out, rawUnits)
 	if prefOut != nil {
 		out.PreferredVendor = strings.TrimSpace(*prefOut)
 	}
@@ -879,8 +886,15 @@ func syncPOLines(ctx context.Context, tx pgx.Tx, poID string, next []models.PoLi
 		}
 		if match != nil {
 			match.used = true
-			if _, err := tx.Exec(ctx, `UPDATE po_lines SET qty = $2, unit_price = $3, uom = $4, work_order_num = $5 WHERE id = $1`,
-				match.id, ln.Qty, ln.Price, ln.UOM, ln.WorkOrderNum); err != nil {
+			s, err := poLineUnits(ctx, tx, ln)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE po_lines SET qty = $2, unit_price = $3, uom = $4, work_order_num = $5,
+				       entered_qty = $6, entered_uom = $7, uom_factor = $8, entered_unit_price = $9
+				WHERE id = $1`,
+				match.id, s.qty, s.price, s.uom, ln.WorkOrderNum, s.enteredQty, s.enteredUOM, s.factor, s.enteredPrice); err != nil {
 				return err
 			}
 			continue
@@ -905,7 +919,8 @@ func syncPOLines(ctx context.Context, tx pgx.Tx, poID string, next []models.PoLi
 
 // loadPOLines reads a PO's lines with their running received quantity.
 func loadPOLines(ctx context.Context, q querier, poID string) ([]models.PoLine, error) {
-	rows, err := q.Query(ctx, `SELECT id, COALESCE(item_id::text, ''), description, uom, work_order_num, qty, unit_price, received_qty FROM po_lines WHERE po_id::text = $1 ORDER BY id`, poID)
+	rows, err := q.Query(ctx, `SELECT id, COALESCE(item_id::text, ''), description, uom, work_order_num, qty, unit_price, received_qty,
+	       entered_qty, entered_uom, uom_factor, entered_unit_price FROM po_lines WHERE po_id::text = $1 ORDER BY id`, poID)
 	if err != nil {
 		return nil, err
 	}
@@ -913,7 +928,8 @@ func loadPOLines(ctx context.Context, q querier, poID string) ([]models.PoLine, 
 	out := []models.PoLine{}
 	for rows.Next() {
 		var ln models.PoLine
-		if err := rows.Scan(&ln.ID, &ln.ItemID, &ln.Description, &ln.UOM, &ln.WorkOrderNum, &ln.Qty, &ln.Price, &ln.ReceivedQty); err != nil {
+		if err := rows.Scan(&ln.ID, &ln.ItemID, &ln.Description, &ln.UOM, &ln.WorkOrderNum, &ln.Qty, &ln.Price, &ln.ReceivedQty,
+			&ln.EnteredQty, &ln.EnteredUOM, &ln.UOMFactor, &ln.EnteredPrice); err != nil {
 			return nil, err
 		}
 		out = append(out, ln)

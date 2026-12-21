@@ -57,6 +57,11 @@ func BuildReturnPosted(r ReturnPosted) (key string, payload []byte, err error) {
 	}
 	if r.Quantity != "" {
 		data["quantity"] = r.Quantity
+		// Base-unit quantity, as on grn.posted: finance matches on it.
+		data["base_quantity"] = r.Quantity
+		if u := commonUnit(r.Lines); u != "" {
+			data["uom"] = u
+		}
 	}
 	raw := make([]map[string]any, 0, len(r.Lines))
 	for _, l := range r.Lines {
@@ -64,7 +69,7 @@ func BuildReturnPosted(r ReturnPosted) (key string, payload []byte, err error) {
 		if uom == "" {
 			uom = "ea"
 		}
-		line := map[string]any{"sku": l.SKU, "qty": l.Qty, "uom": uom, "reason": l.Reason}
+		line := map[string]any{"sku": l.SKU, "qty": l.Qty, "base_qty": l.Qty, "uom": uom, "reason": l.Reason}
 		if l.FinanceItemID != "" {
 			line["finance_item_id"] = l.FinanceItemID
 		}
