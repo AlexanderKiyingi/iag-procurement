@@ -37,6 +37,12 @@ type Config struct {
 	AuthTokenURL              string
 	ServiceClientID           string
 	ServiceClientSecret       string
+	// UpstreamFinance is Finance's base URL (UPSTREAM_FINANCE or FINANCE_URL, no
+	// /v1). Procurement reads the unit list from it with the service token.
+	// Unset = built-in unit list only.
+	UpstreamFinance string
+	// UnitsRefresh is how often that list is re-read (UNITS_REFRESH_INTERVAL, default 15m).
+	UnitsRefresh time.Duration
 
 	SignalRedisChannel string
 
@@ -204,6 +210,8 @@ func Load() (*Config, error) {
 		AuthTokenURL:              strings.TrimSpace(os.Getenv("AUTH_TOKEN_URL")),
 		ServiceClientID:           strings.TrimSpace(getenv("SERVICE_CLIENT_ID", "iag-procurement")),
 		ServiceClientSecret:       os.Getenv("SERVICE_CLIENT_SECRET"),
+		UpstreamFinance:           strings.TrimSpace(getenv("UPSTREAM_FINANCE", os.Getenv("FINANCE_URL"))),
+		UnitsRefresh:              durationEnv("UNITS_REFRESH_INTERVAL", 15*time.Minute),
 
 		SignalRedisChannel: getenv("SIGNAL_REDIS_CHANNEL", "procurement:signals"),
 
@@ -369,4 +377,12 @@ func parseSince(raw string) (time.Time, error) {
 		return t, nil
 	}
 	return time.Time{}, fmt.Errorf("PROCUREMENT_FLEET_FUEL_SINCE=%q: use RFC 3339 (2026-12-20T09:00:00Z) or YYYY-MM-DD", raw)
+}
+
+// durationEnv reads a Go duration ("15m"); unset, invalid or non-positive gives def.
+func durationEnv(key string, def time.Duration) time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv(key))); err == nil && d > 0 {
+		return d
+	}
+	return def
 }

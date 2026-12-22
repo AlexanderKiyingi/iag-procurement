@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"github.com/segmentio/kafka-go"
 	"github.com/shopspring/decimal"
 
@@ -127,6 +128,21 @@ func (c *Finance) handle(ctx context.Context, raw []byte) error {
 		return c.handlePaymentMade(ctx, env)
 	case financeBudgetUpserted:
 		return c.handleBudgetUpserted(ctx, env)
+	case uom.EventUnitCreated, uom.EventUnitUpdated, uom.EventUnitRetired:
+		// Finance owns units: a unit added or changed there is known here at once.
+		// Always on; a malformed event is dropped (retrying cannot fix it).
+		var data map[string]any
+		if err := json.Unmarshal(env.Data, &data); err != nil {
+			log.Printf("procurement finance: unreadable %s: %v", env.Type, err)
+			return nil
+		}
+		u, err := uom.UnitFromEvent(data)
+		if err != nil {
+			log.Printf("procurement finance: dropping %s: %v", env.Type, err)
+			return nil
+		}
+		uom.ApplyUnit(u)
+		return nil
 	case repo.FinanceBaseUnitChanged:
 		// Before the plain item events: this one rescales.
 		if !c.cfg.FollowItems {
