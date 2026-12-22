@@ -120,6 +120,8 @@ func (a *API) Mount(r *gin.Engine) {
 			// What the caller may do is decided per record in the handlers
 			// (attachment_access.go): the permission depends on the kind of
 			// record, which is only known from the body, query or row.
+			sec.POST("/attachments/:id/remove", a.removeAttachment)
+			// DELETE is the same soft removal and needs a reason, never a hard delete.
 			sec.DELETE("/attachments/:id", a.deleteAttachment)
 
 			data := sec.Group("")

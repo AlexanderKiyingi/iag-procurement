@@ -256,7 +256,7 @@ func (a *API) PortalListAttachments(c *gin.Context) {
 	if !a.portalOwns(c, vendorID, ownerType, ownerRef) {
 		return
 	}
-	a.writeAttachmentList(c, ownerRef, ownerType)
+	a.writeAttachmentList(c, ownerRef, ownerType, false)
 }
 
 // PortalAttachmentURL gives a download URL for an attachment of one of the
@@ -270,7 +270,7 @@ func (a *API) PortalAttachmentURL(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"code": "STORAGE_UNCONFIGURED", "message": "object storage is not configured"}})
 		return
 	}
-	a.writeAttachmentURL(c, c.Param("id"), func(ownerType, ownerRef string) bool {
+	a.writeAttachmentURL(c, c.Param("id"), false, func(ownerType, ownerRef string) bool {
 		owns, err := a.procurement.PortalOwnsRecord(c.Request.Context(), vendorID, ownerType, ownerRef)
 		return err == nil && owns
 	})

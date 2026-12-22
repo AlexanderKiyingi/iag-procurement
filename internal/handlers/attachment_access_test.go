@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"iag-procurement/backend/internal/db"
 	"iag-procurement/backend/internal/middleware"
@@ -18,11 +18,10 @@ import (
 	"iag-procurement/backend/internal/rbac"
 )
 
-type fakeFiles struct{ deleted []string }
+type fakeFiles struct{}
 
 func (f *fakeFiles) PresignPut(key string, _ time.Duration) string { return "put:" + key }
 func (f *fakeFiles) PresignGet(key string, _ time.Duration) string { return "get:" + key }
-func (f *fakeFiles) Delete(key string) error                       { f.deleted = append(f.deleted, key); return nil }
 
 // Every attachment route, for staff, the requester, and accounts with no
 // business there. Requires TEST_DATABASE_URL.
@@ -62,6 +61,7 @@ func TestAttachmentAccessFollowsTheRecord(t *testing.T) {
 		r.POST("/attachments", a.postAttachment)
 		r.GET("/attachments", a.listAttachments)
 		r.GET("/attachments/:id/url", a.getAttachmentURL)
+		r.POST("/attachments/:id/remove", a.removeAttachment)
 		r.DELETE("/attachments/:id", a.deleteAttachment)
 		r.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
 		return w.Code
@@ -103,7 +103,7 @@ func TestAttachmentAccessFollowsTheRecord(t *testing.T) {
 		{"supplier lists", "s@x", supplier, "GET", "/attachments?ownerRef=" + invoice, "", 404},
 		{"supplier opens", "s@x", supplier, "GET", "/attachments/" + onInvoice + "/url", "", 404},
 		{"supplier adds", "s@x", supplier, "POST", "/attachments", post("invoice", invoice), 403},
-		{"supplier deletes", "s@x", supplier, "DELETE", "/attachments/" + onInvoice, "", 404},
+		{"supplier deletes", "s@x", supplier, "DELETE", "/attachments/" + onInvoice + "?reason=x", "", 404},
 		{"supplier on a requisition in their name", asker, supplier, "GET", "/attachments/" + onReq + "/url", "", 404},
 		{"another employee", "e@x", employee, "GET", "/attachments?ownerType=requisition&ownerRef=" + req, "", 404},
 		{"requester lists own", strings.ToUpper(asker), employee, "GET", "/attachments?ownerType=requisition&ownerRef=" + req, "", 200},
@@ -113,32 +113,20 @@ func TestAttachmentAccessFollowsTheRecord(t *testing.T) {
 		{"viewer lists", "v@x", viewer, "GET", "/attachments?ownerRef=" + invoice, "", 200},
 		{"viewer opens", "v@x", viewer, "GET", "/attachments/" + onInvoice + "/url", "", 200},
 		{"viewer adds", "v@x", viewer, "POST", "/attachments", post("invoice", invoice), 403},
-		{"viewer deletes", "v@x", viewer, "DELETE", "/attachments/" + onInvoice, "", 404},
+		{"viewer deletes", "v@x", viewer, "DELETE", "/attachments/" + onInvoice + "?reason=x", "", 404},
 		{"clerk adds", "c@x", apClerk, "POST", "/attachments", post("invoice", invoice), 201},
 		{"clerk adds to another kind", "c@x", apClerk, "POST", "/attachments", post("purchase-order", invoice), 403},
-		{"clerk deletes", "c@x", apClerk, "DELETE", "/attachments/" + onInvoice, "", 204},
+		{"clerk, file with no recorded uploader", "c@x", apClerk, "DELETE", "/attachments/" + onInvoice + "?reason=x", "", 403},
 		{"missing", "c@x", apClerk, "GET", "/attachments/" + uuid.NewString() + "/url", "", 404},
 	} {
 		if got := call(c.email, c.perms, c.method, c.path, c.body); got != c.want {
 			t.Errorf("%s: %d, want %d", c.name, got, c.want)
 		}
 	}
-	if len(files.deleted) != 1 {
-		t.Fatalf("stored files deleted = %v", files.deleted)
+	if n := stillThere(t, pool); n < 2 {
+		t.Fatalf("a file was hard-deleted: %d rows left", n)
 	}
 
-	// Files on an approved invoice stay, including ones filed by its number.
-	if _, err := pool.Exec(ctx, `UPDATE invoices SET status = 'Approved' WHERE id = $1`, invoice); err != nil {
-		t.Fatal(err)
-	}
-	for _, ref := range []string{invoice, no} {
-		if got := call("c@x", apClerk, "DELETE", "/attachments/"+attach("invoice", ref), ""); got != http.StatusConflict {
-			t.Errorf("delete on approved invoice by %s: %d", ref, got)
-		}
-	}
-	if len(files.deleted) != 1 {
-		t.Fatalf("an approved invoice's file was deleted: %v", files.deleted)
-	}
 	// Each kind's lookup is valid SQL against the real tables.
 	gc, _ := gin.CreateTestContext(httptest.NewRecorder())
 	gc.Request = httptest.NewRequest("GET", "/", nil)
@@ -147,4 +135,14 @@ func TestAttachmentAccessFollowsTheRecord(t *testing.T) {
 			t.Errorf("%s: %v", kind, err)
 		}
 	}
+}
+
+func stillThere(t *testing.T, pool interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) (n int) {
+	t.Helper()
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM public.attachments WHERE owner_service='procurement'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return
 }
