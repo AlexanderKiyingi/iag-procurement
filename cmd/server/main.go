@@ -154,6 +154,7 @@ func main() {
 
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	defer workerCancel()
+	startUnitsRefresher(workerCtx, cfg)
 
 	procurementRepo := repo.NewProcurement(pool)
 	procurementRepo.SetApprovalThreshold(cfg.ApprovalThreshold)
