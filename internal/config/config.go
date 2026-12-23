@@ -136,6 +136,10 @@ type Config struct {
 	// ("lapse" releases open encumbrances, "carry" retains them).
 	PeriodCloseEnabled bool
 	PeriodClosePolicy  string
+	// ApprovalChainsFromDB moves the requisition desk chains onto platform-go's
+	// chainstore: versions, a change log, draft then confirm, desks held by
+	// group, and the shared admin API. Off by default. APPROVAL_CHAINS_FROM_DB.
+	ApprovalChainsFromDB bool
 	// S3-compatible object storage for procurement attachments (supplier
 	// invoices, delivery notes). Unset means uploads are unavailable rather
 	// than silently written somewhere ephemeral.
@@ -247,9 +251,10 @@ func Load() (*Config, error) {
 		InvoiceVariancePct: parseFloat(os.Getenv("INVOICE_VARIANCE_TOLERANCE_PCT"), 2.0),
 		OverReceiptPct:     parseFloat(os.Getenv("OVER_RECEIPT_TOLERANCE_PCT"), 0),
 
-		PeriodCloseEnabled: strings.EqualFold(os.Getenv("PROCUREMENT_PERIOD_CLOSE_ENABLED"), "true"),
-		PeriodClosePolicy:  strings.ToLower(getenv("PROCUREMENT_PERIOD_CLOSE_POLICY", "lapse")),
-		S3Endpoint:         getenv("S3_ENDPOINT", ""),
+		PeriodCloseEnabled:   strings.EqualFold(os.Getenv("PROCUREMENT_PERIOD_CLOSE_ENABLED"), "true"),
+		ApprovalChainsFromDB: strings.EqualFold(os.Getenv("APPROVAL_CHAINS_FROM_DB"), "true"),
+		PeriodClosePolicy:    strings.ToLower(getenv("PROCUREMENT_PERIOD_CLOSE_POLICY", "lapse")),
+		S3Endpoint:           getenv("S3_ENDPOINT", ""),
 		// "auto" matches Cloudflare R2 and the rest of the platform.
 		S3Region:          getenv("S3_REGION", "auto"),
 		S3Bucket:          getenv("S3_BUCKET", ""),

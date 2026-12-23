@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alvor-technologies/iag-platform-go/approvalchain"
+	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainstore"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -35,6 +36,9 @@ type Procurement struct {
 	// matrix is deployment configuration, not per-request data.
 	deskMu     sync.RWMutex
 	deskEngine *approvalchain.Engine
+	// chainStore replaces the matrix when APPROVAL_CHAINS_FROM_DB is on
+	// (see desk_chain_store.go).
+	chainStore *chainstore.Store
 }
 
 // SetOutbox wires the transactional outbox so requisition approval/rejection

@@ -25,6 +25,9 @@ const (
 	// from what amount each engages. Changing it re-routes every future
 	// approval, so it is deliberately separate from approving anything.
 	ManageApprovalChains = "procurement.manage_approval_chains"
+	// ConfirmMoneyApprovalChains confirms a change someone else made to a
+	// chain that moves money (auth grants it to Finance's senior groups).
+	ConfirmMoneyApprovalChains = "finance.confirm_money_approval_chains"
 	// ChargeOtherDept exempts a requisition from the budget/department match
 	// (decision D2): its holder may charge another department's envelope.
 	ChargeOtherDept = "procurement.charge_other_dept"

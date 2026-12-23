@@ -71,7 +71,20 @@ type Desk struct {
 	// the fallback is visible rather than silent.
 	ScopeBy string
 
-	roles []*regexp.Regexp
+	// Groups are exact group names (iag-admin groups such as "finance-cfo")
+	// that hold this desk, compared case-insensitively with the actor's roles
+	// and groups. Prefer them to RolePatterns: an exact name cannot quietly
+	// widen or narrow when another role is renamed. A desk needs Groups or
+	// RolePatterns, and may carry both.
+	Groups []string
+	// Measure names what MinAmount is compared with. Empty means the request
+	// amount; another name ("discount_pct", "estimated_cost") reads that value
+	// from Options.Measures, so a desk can engage on a discount or a cost as
+	// well as on money.
+	Measure string
+
+	roles  []*regexp.Regexp
+	groups map[string]struct{}
 }
 
 // Chain is an ordered set of desks a request walks.
@@ -123,6 +136,22 @@ type Options struct {
 	// Scope is who the request belongs to, keyed by the names desks use in
 	// ScopeBy. See Desk.ScopeBy.
 	Scope map[string]string
+	// Measures are the request's other values a desk may engage on, keyed by
+	// Desk.Measure ("discount_pct": 18). A desk whose measure is missing here
+	// reads it as zero, so it engages only when its MinAmount is zero.
+	Measures map[string]float64
+}
+
+// MeasureAmount is the measure a desk with an empty Measure compares.
+const MeasureAmount = "amount"
+
+// value is the request's value for a desk's measure.
+func (o Options) value(measure string) float64 {
+	m := strings.TrimSpace(measure)
+	if m == "" || m == MeasureAmount {
+		return o.Amount
+	}
+	return o.Measures[m]
 }
 
 func (o Options) skipped(key DeskKey) bool {
@@ -146,7 +175,7 @@ func (c *Chain) Engaged(opt Options) []Desk {
 		if opt.skipped(d.Key) {
 			continue
 		}
-		if d.MinAmount > 0 && opt.Amount < d.MinAmount-amountEpsilon {
+		if d.MinAmount > 0 && opt.value(d.Measure) < d.MinAmount-amountEpsilon {
 			continue
 		}
 		out = append(out, d)
@@ -247,6 +276,9 @@ func (r *Registry) Meta() []ChainMeta {
 			desks = append(desks, DeskMeta{
 				Key:          d.Key,
 				Label:        d.Label,
+				Groups:       append([]string(nil), d.Groups...),
+				Measure:      d.Measure,
+				ScopeBy:      d.ScopeBy,
 				MinAmount:    d.MinAmount,
 				RequiredPerm: d.RequiredPerm,
 				ActionLabel:  d.Action(),
@@ -270,12 +302,15 @@ type ChainMeta struct {
 
 // DeskMeta is the wire description of a desk.
 type DeskMeta struct {
-	Key          DeskKey `json:"key"`
-	Label        string  `json:"label"`
-	MinAmount    float64 `json:"minAmount,omitempty"`
-	RequiredPerm string  `json:"requiredPerm,omitempty"`
-	ActionLabel  string  `json:"actionLabel"`
-	StatusLabel  string  `json:"statusLabel"`
+	Key          DeskKey  `json:"key"`
+	Label        string   `json:"label"`
+	Groups       []string `json:"groups,omitempty"`
+	Measure      string   `json:"measure,omitempty"`
+	ScopeBy      string   `json:"scopeBy,omitempty"`
+	MinAmount    float64  `json:"minAmount,omitempty"`
+	RequiredPerm string   `json:"requiredPerm,omitempty"`
+	ActionLabel  string   `json:"actionLabel"`
+	StatusLabel  string   `json:"statusLabel"`
 }
 
 func compile(c *Chain) error {
@@ -299,7 +334,13 @@ func compile(c *Chain) error {
 		if strings.TrimSpace(d.Label) == "" {
 			d.Label = string(d.Key)
 		}
-		if len(d.RolePatterns) == 0 {
+		d.groups = make(map[string]struct{}, len(d.Groups))
+		for _, g := range d.Groups {
+			if g = strings.ToLower(strings.TrimSpace(g)); g != "" {
+				d.groups[g] = struct{}{}
+			}
+		}
+		if len(d.RolePatterns) == 0 && len(d.groups) == 0 {
 			return fmt.Errorf("desk %q: %w", d.Key, errNoRoles)
 		}
 		d.roles = d.roles[:0]

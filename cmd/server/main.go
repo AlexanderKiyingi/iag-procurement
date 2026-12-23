@@ -183,6 +183,14 @@ func main() {
 			}
 		}
 	}()
+	if cfg.ApprovalChainsFromDB {
+		// A chainstore that cannot start would leave approvals on a matrix
+		// nobody is editing any more; refuse to start instead.
+		if err := procurementRepo.UseChainStore(context.Background()); err != nil {
+			log.Fatalf("approval chains: %v", err)
+		}
+		log.Printf("approval chains: stored chains on (APPROVAL_CHAINS_FROM_DB)")
+	}
 
 	// Daily budget period-close job: closes budgets whose period_end has passed,
 	// applying the configured policy (lapse / carry). Runs once shortly after
