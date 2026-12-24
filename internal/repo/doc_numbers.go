@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Document kinds whose numbers carry the year: PR-2027-xxxxxxxx.
+// Document kinds whose numbers carry the year: PR-2027-0001.
 const (
 	docKindRequisition   = "PR"
 	docKindPurchaseOrder = "PO"
@@ -46,43 +47,113 @@ var businessLocation = func() *time.Location {
 	return time.FixedZone("EAT", 3*60*60)
 }()
 
-// newDocNoFor builds a year-stamped document number, kind-YYYY-xxxxxxxx,
+// docPrefixFor is the series prefix of a year-stamped number, kind-YYYY,
 // where YYYY is the year of at in Africa/Kampala: the document's own date,
 // not the year the code was written. 2026-12-31T22:00Z is already 1 January
-// 2027 in Kampala, so it gets a 2027 number.
-func newDocNoFor(kind string, at time.Time) string {
+// 2027 in Kampala, so it gets a 2027 prefix.
+func docPrefixFor(kind string, at time.Time) string {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	return newDocNo(fmt.Sprintf("%s-%04d", kind, at.In(businessLocation).Year()))
+	return fmt.Sprintf("%s-%04d", kind, at.In(businessLocation).Year())
 }
 
-// insertWithDocNo mints a year-stamped number for kind dated at and runs
-// insert with it; see insertWithFreshNo.
+// docSeries is where a series' numbers are stored. Both names are constants,
+// never request input, so they are safe to splice into SQL.
+type docSeries struct {
+	table  string
+	column string
+}
+
+// seriesByIndex maps each unique index the insert helpers retry on to the
+// column it guards, which is also where the next number is read from.
+var seriesByIndex = map[string]docSeries{
+	requisitionsDocNoKey:   {"requisitions", "doc_no"},
+	purchaseOrdersDocNoKey: {"purchase_orders", "doc_no"},
+	rfqsDocNoKey:           {"rfqs", "doc_no"},
+	grnsDocNoKey:           {"grns", "doc_no"},
+	contractsDocNoKey:      {"contracts", "doc_no"},
+	rfqQuotesDocNoKey:      {"rfq_quotes", "doc_no"},
+	paymentsReferenceKey:   {"payments", "reference"},
+}
+
+// Series with no unique index: delivery notes and generated invoice numbers.
+var (
+	deliveryNoteSeries = docSeries{"delivery_notes", "doc_no"}
+	invoiceNoSeries    = docSeries{"invoices", "invoice_no"}
+)
+
+// nextSeqNo returns the next number in a series: prefix-0001, prefix-0002, …
+// (wider past 9999). It is one past the highest number of that shape already
+// stored. Older numbers were 8 random hex characters (PR-2026-3ab23e73); they
+// stay as they are and never count, because only 4 to 6 digits match, so even
+// an all-digit hex number (PR-2026-12345678) cannot push the series forward.
+//
+// A transaction-scoped advisory lock per series makes concurrent creates take
+// turns, so two of them never read the same highest number. The unique index
+// retry in insertWithFreshNo stays as the backstop for rows written some other
+// way (imports, hand fixes).
+func nextSeqNo(ctx context.Context, q pgx.Tx, s docSeries, prefix string) (string, error) {
+	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "docno:"+s.table+":"+prefix); err != nil {
+		return "", err
+	}
+	pattern := "^" + regexp.QuoteMeta(prefix) + "-([0-9]{4,6})$"
+	var max int
+	if err := q.QueryRow(ctx, `
+		SELECT COALESCE(MAX((substring(`+s.column+` FROM $1))::int), 0)
+		FROM `+s.table+`
+		WHERE `+s.column+` ~ $1`, pattern).Scan(&max); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s-%04d", prefix, max+1), nil
+}
+
+// forcedDocNo lets tests hand out chosen numbers for a prefix (to force a
+// collision through the real create paths). nil outside tests.
+var forcedDocNo func(prefix string) (string, bool)
+
+// seqMint is the mint insertWithFreshNo uses for a series.
+func seqMint(prefix, uniqueIndex string) func(ctx context.Context, q pgx.Tx) (string, error) {
+	return func(ctx context.Context, q pgx.Tx) (string, error) {
+		if forcedDocNo != nil {
+			if v, ok := forcedDocNo(prefix); ok {
+				return v, nil
+			}
+		}
+		s, ok := seriesByIndex[uniqueIndex]
+		if !ok {
+			return "", fmt.Errorf("no document series for index %s", uniqueIndex)
+		}
+		return nextSeqNo(ctx, q, s, prefix)
+	}
+}
+
+// insertWithDocNo mints the next year-stamped number for kind dated at
+// (PR-2027-0001) and runs insert with it; see insertWithFreshNo.
 func insertWithDocNo(ctx context.Context, tx pgx.Tx, kind string, at time.Time, uniqueIndex string, insert func(q pgx.Tx, docNo string) error) (string, error) {
-	return insertWithFreshNo(ctx, tx, kind, func() string { return newDocNoFor(kind, at) }, uniqueIndex, insert)
+	prefix := docPrefixFor(kind, at)
+	return insertWithFreshNo(ctx, tx, prefix, seqMint(prefix, uniqueIndex), uniqueIndex, insert)
 }
 
 // insertWithPlainDocNo is insertWithDocNo for the numbers that carry no year
-// (RFQ-, GRN-, CNT-, QT-, PMT-xxxxxxxx).
+// (RFQ-0001, GRN-0001, CNT-0001, QT-0001, PMT-0001).
 func insertWithPlainDocNo(ctx context.Context, tx pgx.Tx, prefix, uniqueIndex string, insert func(q pgx.Tx, docNo string) error) (string, error) {
-	return insertWithFreshNo(ctx, tx, prefix, func() string { return plainDocNo(prefix) }, uniqueIndex, insert)
+	return insertWithFreshNo(ctx, tx, prefix, seqMint(prefix, uniqueIndex), uniqueIndex, insert)
 }
-
-// plainDocNo mints the numbers insertWithPlainDocNo tries. A var so tests can
-// force a collision through the real create paths.
-var plainDocNo = newDocNo
 
 // insertWithFreshNo mints a number with mint and runs insert with it inside a
 // savepoint. If the number collides with an existing row's (a unique
-// violation on uniqueIndex) the savepoint is rolled back and a fresh number is
+// violation on uniqueIndex) the savepoint is rolled back and the next number is
 // tried, so the caller's transaction survives. Any other error, including a
 // unique violation on a different index, is returned as is. label names the
 // document in the give-up error.
-func insertWithFreshNo(ctx context.Context, tx pgx.Tx, label string, mint func() string, uniqueIndex string, insert func(q pgx.Tx, docNo string) error) (string, error) {
+func insertWithFreshNo(ctx context.Context, tx pgx.Tx, label string, mint func(ctx context.Context, q pgx.Tx) (string, error), uniqueIndex string, insert func(q pgx.Tx, docNo string) error) (string, error) {
 	var lastErr error
 	for attempt := 0; attempt < docNoAttempts; attempt++ {
-		docNo := mint()
+		docNo, err := mint(ctx, tx)
+		if err != nil {
+			return "", err
+		}
 		sp, err := tx.Begin(ctx)
 		if err != nil {
 			return "", err
