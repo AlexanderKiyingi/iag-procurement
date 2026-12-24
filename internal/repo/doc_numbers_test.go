@@ -395,3 +395,44 @@ func TestDocNumbersAreSequential(t *testing.T) {
 		}
 	}
 }
+
+// Every unique index a numbering helper is called with must map to the column
+// its next number is read from; a missing one fails the create at run time.
+func TestEveryNumberedIndexHasASeries(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := regexp.MustCompile(`insertWith(?:Plain)?DocNo\(ctx, tx, [^,]+, (?:[^,]+, )?([A-Za-z]+DocNoKey|[A-Za-z]+ReferenceKey),`)
+	known := map[string]string{
+		"requisitionsDocNoKey": requisitionsDocNoKey, "purchaseOrdersDocNoKey": purchaseOrdersDocNoKey,
+		"rfqsDocNoKey": rfqsDocNoKey, "grnsDocNoKey": grnsDocNoKey, "contractsDocNoKey": contractsDocNoKey,
+		"rfqQuotesDocNoKey": rfqQuotesDocNoKey, "paymentsReferenceKey": paymentsReferenceKey,
+		"supplierReturnsDocNoKey": supplierReturnsDocNoKey, "claimNotesDocNoKey": claimNotesDocNoKey,
+	}
+	seen := 0
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") || f == "doc_numbers.go" {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range call.FindAllSubmatch(src, -1) {
+			seen++
+			name := string(m[1])
+			idx, ok := known[name]
+			if !ok {
+				t.Errorf("%s: %s is not listed in this test; add it here and to seriesByIndex", f, name)
+				continue
+			}
+			if _, ok := seriesByIndex[idx]; !ok {
+				t.Errorf("%s: %s has no entry in seriesByIndex", f, name)
+			}
+		}
+	}
+	if seen < 10 {
+		t.Fatalf("matched only %d numbering calls; the pattern no longer fits the code", seen)
+	}
+}

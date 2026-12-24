@@ -99,7 +99,7 @@ func (p *Procurement) directRequisitions(ctx context.Context, tx pgx.Tx, actor s
 	var out []DirectApprovalItem
 	for rows.Next() {
 		var it DirectApprovalItem
-		var created time.Time
+		var created *time.Time
 		var signedTiers []int32
 		var signers []string
 		if err := rows.Scan(&it.ID, &it.DocNo, &it.Title, &it.Dept, &it.Requester, &it.Total, &it.Currency, &created, &signedTiers, &signers); err != nil {
@@ -120,7 +120,7 @@ func (p *Procurement) directRequisitions(ctx context.Context, tx pgx.Tx, actor s
 			it.Tier, it.TierLabel = next.Tier, next.Label
 		}
 		it.Kind = "requisition"
-		it.CreatedAt = created.UTC().Format(time.RFC3339)
+		it.CreatedAt = fmtCreated(created)
 		out = append(out, it)
 	}
 	return out, rows.Err()
@@ -148,7 +148,7 @@ func (p *Procurement) directPurchaseOrders(ctx context.Context, tx pgx.Tx, actor
 	var list []poRow
 	for rows.Next() {
 		var r poRow
-		var created time.Time
+		var created *time.Time
 		var vendor string
 		if err := rows.Scan(&r.item.ID, &r.item.DocNo, &r.item.Title, &vendor, &r.createdBy, &r.item.Total, &r.item.Currency, &created); err != nil {
 			rows.Close()
@@ -158,7 +158,7 @@ func (p *Procurement) directPurchaseOrders(ctx context.Context, tx pgx.Tx, actor
 			r.item.Title = vendor
 		}
 		r.item.Requester = r.createdBy
-		r.item.CreatedAt = created.UTC().Format(time.RFC3339)
+		r.item.CreatedAt = fmtCreated(created)
 		list = append(list, r)
 	}
 	rows.Close()
@@ -211,4 +211,12 @@ func anyOverlap(actor string, others []string) bool {
 		}
 	}
 	return false
+}
+
+// fmtCreated renders a creation time; old rows may have none.
+func fmtCreated(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }

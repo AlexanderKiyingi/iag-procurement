@@ -68,13 +68,15 @@ type docSeries struct {
 // seriesByIndex maps each unique index the insert helpers retry on to the
 // column it guards, which is also where the next number is read from.
 var seriesByIndex = map[string]docSeries{
-	requisitionsDocNoKey:   {"requisitions", "doc_no"},
-	purchaseOrdersDocNoKey: {"purchase_orders", "doc_no"},
-	rfqsDocNoKey:           {"rfqs", "doc_no"},
-	grnsDocNoKey:           {"grns", "doc_no"},
-	contractsDocNoKey:      {"contracts", "doc_no"},
-	rfqQuotesDocNoKey:      {"rfq_quotes", "doc_no"},
-	paymentsReferenceKey:   {"payments", "reference"},
+	requisitionsDocNoKey:    {"requisitions", "doc_no"},
+	purchaseOrdersDocNoKey:  {"purchase_orders", "doc_no"},
+	rfqsDocNoKey:            {"rfqs", "doc_no"},
+	grnsDocNoKey:            {"grns", "doc_no"},
+	contractsDocNoKey:       {"contracts", "doc_no"},
+	rfqQuotesDocNoKey:       {"rfq_quotes", "doc_no"},
+	paymentsReferenceKey:    {"payments", "reference"},
+	supplierReturnsDocNoKey: {"supplier_returns", "doc_no"},
+	claimNotesDocNoKey:      {"claim_notes", "doc_no"},
 }
 
 // Series with no unique index: delivery notes and generated invoice numbers.
