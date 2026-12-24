@@ -70,6 +70,13 @@ type Config struct {
 	// (PROCUREMENT_INVOICES_IN_FINANCE=true). Reads, edits of existing
 	// invoices and supplier-portal submissions are unchanged. Off by default.
 	InvoicesInFinance bool
+	// UpstreamERP is HR's base URL (UPSTREAM_ERP or ERP_URL). Set, the
+	// department picker and the department check read HR's departments.
+	UpstreamERP string
+	// DepartmentsFromHR refuses a budget or requisition department that is not
+	// in HR's list (PROCUREMENT_DEPARTMENTS_FROM_HR=true). Off by default:
+	// match the existing department names to HR's first.
+	DepartmentsFromHR bool
 	// UOMStrict refuses a line unit that does not convert to the item's base
 	// unit (UOM_STRICT=true). Off, it is accepted at factor 1 and logged.
 	UOMStrict bool
@@ -228,6 +235,8 @@ func Load() (*Config, error) {
 		LowStockDept:          strings.TrimSpace(os.Getenv("PROCUREMENT_LOW_STOCK_DEPT")),
 		FollowItems:           strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_FOLLOW_ITEMS")), "true"),
 		InvoicesInFinance:     strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_INVOICES_IN_FINANCE")), "true"),
+		UpstreamERP:           strings.TrimSpace(getenv("UPSTREAM_ERP", os.Getenv("ERP_URL"))),
+		DepartmentsFromHR:     strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_DEPARTMENTS_FROM_HR")), "true"),
 		UOMStrict:             strings.EqualFold(strings.TrimSpace(os.Getenv("UOM_STRICT")), "true"),
 		KafkaFleetTopic:       getenv("KAFKA_FLEET_TOPIC", "iag.fleet"),
 		KafkaFinanceTopic:     getenv("KAFKA_FINANCE_TOPIC", "iag.finance"),

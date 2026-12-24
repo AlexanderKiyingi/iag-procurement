@@ -271,6 +271,11 @@ func (a *API) postRequisition(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "nextActionDue must be YYYY-MM-DD"})
 		return
 	}
+	dept, ok := a.checkDepartment(c, body.Dept)
+	if !ok {
+		return
+	}
+	body.Dept = dept
 	row, err := a.procurement.CreateRequisition(
 		requisitionCtx(c),
 		strings.TrimSpace(body.Title),
