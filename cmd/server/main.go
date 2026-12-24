@@ -395,19 +395,20 @@ func main() {
 	}
 
 	api := handlers.NewAPI(handlers.Deps{
-		Pool:         pool,
-		Seed:         repo.NewSeed(pool),
-		Procurement:  procurementRepo,
-		Cache:        rdb,
-		Config:       cfg,
-		Notify:       notifySvc,
-		Bus:          bus,
-		IAM:          iamSvc,
-		RBAC:         rbacStore,
-		Audit:        auditStore,
-		PlatformAuth: platformAuth,
-		Publisher:    publisher,
-		Files:        files,
+		Pool:          pool,
+		Seed:          repo.NewSeed(pool),
+		Procurement:   procurementRepo,
+		Cache:         rdb,
+		Config:        cfg,
+		Notify:        notifySvc,
+		Bus:           bus,
+		IAM:           iamSvc,
+		RBAC:          rbacStore,
+		Audit:         auditStore,
+		PlatformAuth:  platformAuth,
+		Publisher:     publisher,
+		Files:         files,
+		HRDepartments: newHRDepartments(cfg),
 	})
 	api.Mount(r)
 
