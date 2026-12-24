@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"iag-procurement/backend/internal/hrdept"
+
 	"context"
 	"log"
 	"net/http"
@@ -37,6 +39,7 @@ type API struct {
 	platformAuth *middleware.PlatformAuth
 	publisher    *events.Publisher
 	files        presignPutter
+	departments  *hrdept.Source
 }
 
 func NewAPI(d Deps) *API {
@@ -53,6 +56,7 @@ func NewAPI(d Deps) *API {
 		audit:        d.Audit,
 		platformAuth: d.PlatformAuth,
 		publisher:    d.Publisher,
+		departments:  d.HRDepartments,
 		// A typed nil would make the interface non-nil and defeat the guard
 		// in the handlers, so leave it unset when storage is unconfigured.
 		files: func() presignPutter {
@@ -147,6 +151,13 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/requisitions/:id/desk", a.getRequisitionDeskProgress)
 				// The queue: what is waiting on the caller's own desks.
 				data.GET("/approvals/desk", a.approvalDesk)
+				// Requisitions and orders waiting on a plain (non-desk)
+				// approval that the caller may sign next.
+				data.GET("/approvals/direct", a.directApprovals)
+				// Switches the screens need, and HR's departments for the
+				// department picker (HR owns departments).
+				data.GET("/capabilities", a.getCapabilities)
+				data.GET("/departments", a.listDepartments)
 				data.GET("/rfqs", a.listRfqs)
 				data.GET("/rfqs/:id", a.getRfq)
 				data.GET("/rfqs/:id/quotes", a.listRfqQuotes)

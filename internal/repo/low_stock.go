@@ -219,6 +219,10 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 		return nil, false, err
 	}
 	if seen {
+		// Already asked: fill in what the open request was raised without.
+		if err := p.refreshOpenLowStock(ctx, l.SKU, dept); err != nil {
+			return nil, false, err
+		}
 		return nil, false, nil
 	}
 
@@ -298,6 +302,113 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 		return nil, false, err
 	}
 	return row, true, nil
+}
+
+// refreshOpenLowStock updates the open restock requests for sku that the
+// warehouse check raised itself and nobody has acted on yet: Pending Approval,
+// not on a desk chain, no signature, no budget reserved. Requests raised while
+// the item had no using department, no budget or no price stay that way
+// otherwise, because the check asks only once per shortage.
+//
+//   - a blank department becomes dept (when the warehouse now names one);
+//   - a request with a department and no budget gets the department's budget;
+//   - lines at price 0 take the catalogue's last price, and the total follows.
+//
+// Approved or signed requests are never touched.
+func (p *Procurement) refreshOpenLowStock(ctx context.Context, sku, dept string) error {
+	dept = strings.TrimSpace(dept)
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	rows, err := tx.Query(ctx, `
+		SELECT r.id::text, COALESCE(btrim(r.dept), ''), COALESCE(r.budget_id::text, '')
+		FROM requisitions r
+		WHERE r.origin_system = $1
+		  AND (left(r.origin_ref, length($2)) = $2 OR left(r.origin_ref, length($3)) = $3)
+		  AND lower(btrim(r.status)) = 'pending approval'
+		  AND NOT COALESCE(r.budget_committed, FALSE)
+		  AND NOT EXISTS (SELECT 1 FROM requisition_approval_state s WHERE s.requisition_id = r.id)
+		  AND NOT EXISTS (SELECT 1 FROM requisition_approvals a WHERE a.requisition_id = r.id)
+		FOR UPDATE OF r`,
+		OriginWarehouse, lowStockLegacyRefPrefix(sku), lowStockPoolSKUPrefix(sku))
+	if err != nil {
+		return err
+	}
+	type open struct{ id, dept, budget string }
+	var list []open
+	for rows.Next() {
+		var o open
+		if err := rows.Scan(&o.id, &o.dept, &o.budget); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, o)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		return nil
+	}
+
+	var itemID string
+	var lastPrice float64
+	if err := tx.QueryRow(ctx, `SELECT id::text, last_price::float8 FROM items WHERE lower(sku) = lower($1) ORDER BY id LIMIT 1`, sku).
+		Scan(&itemID, &lastPrice); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+
+	for _, o := range list {
+		changed := false
+		if o.dept == "" && dept != "" {
+			if _, err := tx.Exec(ctx, `UPDATE requisitions SET dept = $2 WHERE id::text = $1`, o.id, dept); err != nil {
+				return err
+			}
+			o.dept = dept
+			changed = true
+		}
+		if o.budget == "" && o.dept != "" {
+			budgetID, err := p.ResolveBudgetForDept(ctx, o.dept)
+			if err != nil && !errors.Is(err, ErrNoBudget) {
+				return err
+			}
+			if budgetID != "" {
+				if _, err := tx.Exec(ctx, `UPDATE requisitions SET budget_id = $2 WHERE id::text = $1`, o.id, budgetID); err != nil {
+					return err
+				}
+				changed = true
+			}
+		}
+		if lastPrice > 0 {
+			tag, err := tx.Exec(ctx, `
+				UPDATE requisition_lines SET est_unit_price = $2
+				WHERE requisition_id::text = $1 AND est_unit_price = 0
+				  AND (item_id IS NULL OR item_id::text = $3)`, o.id, lastPrice, itemID)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() > 0 {
+				if _, err := tx.Exec(ctx, `
+					UPDATE requisitions SET total = COALESCE((
+						SELECT round(sum(qty * est_unit_price), 2) FROM requisition_lines WHERE requisition_id = requisitions.id), 0)
+					WHERE id::text = $1`, o.id); err != nil {
+					return err
+				}
+				changed = true
+			}
+		}
+		if changed {
+			if err := p.auditTx(ctx, tx, "Warehouse low-stock check", "requisition.refreshed", o.id,
+				"Open restock request filled in from the latest department, budget and price"); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 func fmtQty(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
