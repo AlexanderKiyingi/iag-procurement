@@ -29,8 +29,8 @@ var hiddenSettings = []string{
 	"S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY", "S3_USE_SSL",
 	// A budget's database id: not something to show or type on a settings page.
 	"PROCUREMENT_DEFAULT_BUDGET_ID",
-	// Older names of CORS_ALLOWED_ORIGINS and UPSTREAM_FINANCE (declared below).
-	"CORS_ALLOW_ORIGIN", "CORS_ORIGIN", "ALLOWED_ORIGINS", "CORS_ORIGINS", "FINANCE_URL",
+	// Older names of CORS_ALLOWED_ORIGINS, UPSTREAM_FINANCE and UPSTREAM_ERP (declared below).
+	"CORS_ALLOW_ORIGIN", "CORS_ORIGIN", "ALLOWED_ORIGINS", "CORS_ORIGINS", "FINANCE_URL", "ERP_URL",
 }
 
 // SettingsRegistry describes Procurement's settings for IAG Admin
@@ -254,6 +254,15 @@ func SettingsRegistry(c *config.Config) *settings.Registry {
 		settings.Setting{Key: "UPSTREAM_FINANCE", Group: "Connections", Kind: settings.Address, ConnectsTo: "finance",
 			Label: "Finance address", Description: "Item units are read from here. FINANCE_URL is the older name. Unset: built-in units only.",
 			Current: func() any { return c.UpstreamFinance }},
+		settings.Setting{Key: "UPSTREAM_ERP", Group: "Connections", Kind: settings.Address, ConnectsTo: "hr",
+			Label: "HR address", Description: "Departments are read from HR here. ERP_URL is the older name. Unset: departments are typed in.",
+			Current: func() any { return c.UpstreamERP }},
+		settings.Setting{
+			Key: "PROCUREMENT_DEPARTMENTS_FROM_HR", Group: "Connections", Kind: settings.Bool, Default: "false", ConnectsTo: "hr",
+			Label:       "Only accept HR departments",
+			Description: "On: a budget or requisition whose department is not in HR's list is refused. Off: any department name is accepted.",
+			Current:     func() any { return c.DepartmentsFromHR },
+		},
 		settings.Setting{Key: "NOTIFICATIONS_URL", Group: "Connections", Kind: settings.Address, ConnectsTo: "platform",
 			Label: "Notifications address", Description: "Unset: alerts are not sent.",
 			Current: func() any { return c.NotificationsURL }},
