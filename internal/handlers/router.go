@@ -298,6 +298,9 @@ func (a *API) Mount(r *gin.Engine) {
 			al := sec.Group("")
 			al.Use(middleware.RequirePermission(rbac.ViewAPIAudit))
 			al.GET("/admin/audit-logs", a.listAPIAuditLogs)
+			// Every setting, for IAG Admin's Procurement page. Same guard as
+			// the audit log: this service has no separate admin-read permission.
+			al.GET("/admin/settings", gin.WrapF(SettingsRegistry(a.cfg).Handler()))
 
 			bp := sec.Group("")
 			bp.Use(middleware.RequirePermission(rbac.ManageBudgetPeriod))
