@@ -42,6 +42,15 @@ func SettingsRegistry(c *config.Config) *settings.Registry {
 	return settings.New("iag-procurement",
 		// Approvals
 		settings.Setting{
+			Key: "APPROVAL_CHAINS_FROM_DB", Group: "Approvals", Kind: settings.Bool, Default: "false",
+			Label:       "Use the approval chains set in IAG Admin",
+			Description: "Approvals follow the chains admins edit in IAG Admin (who approves, in what order, above which amounts), each record keeping the chain version it started on. Off: the built-in rules apply. Turn on one service at a time after a rehearsal.",
+			Critical:    true,
+			Current:     func() any { return c.ApprovalChainsFromDB },
+		},
+
+		// Approvals
+		settings.Setting{
 			Key: "PROCUREMENT_APPROVAL_THRESHOLD", Group: "Approvals", Kind: settings.Decimal, Default: "0",
 			Label:       "Purchase orders below this amount are approved automatically",
 			Description: "A purchase order at or above the amount waits for approval. 0: every purchase order waits.",

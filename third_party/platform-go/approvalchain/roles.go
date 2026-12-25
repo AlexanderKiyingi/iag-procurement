@@ -25,11 +25,33 @@ func (d Desk) Matches(role string) bool {
 // as General Manager" rather than naming every hat the person wears.
 func (d Desk) MatchedRole(a Actor) (string, bool) {
 	for _, r := range a.Roles {
-		if d.Matches(r) {
+		if d.inGroups(r) || d.Matches(r) {
 			return strings.TrimSpace(r), true
 		}
 	}
+	for _, g := range a.Groups {
+		if d.inGroups(g) || d.Matches(g) {
+			return strings.TrimSpace(g), true
+		}
+	}
 	return "", false
+}
+
+// HeldByName reports whether one role or group name holds this desk, by exact
+// group or by role pattern. Use it to find who to notify from a list of group
+// memberships; Holds and HoldsFor are the checks for acting.
+func (d Desk) HeldByName(name string) bool {
+	return d.inGroups(name) || d.Matches(name)
+}
+
+// inGroups reports whether a role or group name is one of the desk's exact
+// holder groups.
+func (d Desk) inGroups(name string) bool {
+	if len(d.groups) == 0 {
+		return false
+	}
+	_, ok := d.groups[strings.ToLower(strings.TrimSpace(name))]
+	return ok
 }
 
 // Holds reports whether the actor may act on this desk by role alone, ignoring
@@ -130,7 +152,7 @@ func (d Desk) byRole(a Actor) string {
 func (c *Chain) DesksForRole(role string) []DeskKey {
 	out := make([]DeskKey, 0, len(c.Desks))
 	for _, d := range c.Desks {
-		if d.Matches(role) {
+		if d.inGroups(role) || d.Matches(role) {
 			out = append(out, d.Key)
 		}
 	}

@@ -9,7 +9,7 @@ var (
 	errNoDesks        = errors.New("chain has no desks")
 	errBlankDeskKey   = errors.New("desk key is required")
 	errDuplicateDesk  = errors.New("desk declared twice in the same chain")
-	errNoRoles        = errors.New("desk has no role patterns, so nobody could ever hold it")
+	errNoRoles        = errors.New("desk has no holder groups or role patterns, so nobody could ever hold it")
 	errNegativeBand   = errors.New("desk MinAmount cannot be negative")
 	errAllDesksBanded = errors.New("every desk carries a MinAmount, so a small request would approve itself; give one desk MinAmount 0 or set AllowAutoApprove")
 )

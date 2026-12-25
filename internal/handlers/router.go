@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainhttp"
+	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainstore"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -153,7 +155,9 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/requisitions/approval-chains", a.listApprovalChains)
 				data.GET("/requisitions/approval-chains/:chain", a.getApprovalChain)
 				data.GET("/approval-chains/:chain", a.getApprovalChain)
-				data.GET("/admin/approval-chains", a.listDeskMatrix)
+				if a.procurement == nil || a.procurement.ChainStore() == nil {
+					data.GET("/admin/approval-chains", a.listDeskMatrix)
+				}
 				data.GET("/requisitions/:id/desk", a.getRequisitionDeskProgress)
 				// The queue: what is waiting on the caller's own desks.
 				data.GET("/approvals/desk", a.approvalDesk)
@@ -225,9 +229,23 @@ func (a *API) Mount(r *gin.Engine) {
 			// The desk matrix itself is configuration, not code: who holds each
 			// desk, the order, and the amount bands are edited here and take
 			// effect immediately — no redeploy.
-			mut.PUT("/admin/approval-chains/:chain", middleware.RequirePermission(rbac.ManageApprovalChains), a.putDeskChain)
-			mut.DELETE("/admin/approval-chains/:chain", middleware.RequirePermission(rbac.ManageApprovalChains), a.deleteDeskChain)
-			mut.POST("/admin/approval-chains/reload", middleware.RequirePermission(rbac.ManageApprovalChains), a.reloadDeskChains)
+			if st := a.chainStore(); st != nil {
+				// APPROVAL_CHAINS_FROM_DB: the shared admin API every service
+				// serves to the iag-admin Approval chains screen — versions,
+				// history, draft then confirm. It replaces the routes below.
+				admin := mut.Group("", middleware.RequirePermission(rbac.ManageApprovalChains))
+				(&chainhttp.Handlers{
+					Store:   st,
+					ActorID: authActorEmail,
+					MayConfirmMoney: func(c *gin.Context) bool {
+						return middleware.HasPerm(c, rbac.ConfirmMoneyApprovalChains)
+					},
+				}).MountAdmin(admin)
+			} else {
+				mut.PUT("/admin/approval-chains/:chain", middleware.RequirePermission(rbac.ManageApprovalChains), a.putDeskChain)
+				mut.DELETE("/admin/approval-chains/:chain", middleware.RequirePermission(rbac.ManageApprovalChains), a.deleteDeskChain)
+				mut.POST("/admin/approval-chains/reload", middleware.RequirePermission(rbac.ManageApprovalChains), a.reloadDeskChains)
+			}
 			mut.PUT("/admin/approval-tiers/:kind", middleware.RequirePermission(rbac.ManageApprovalChains), a.putApprovalTiers)
 			mut.POST("/admin/vendors/republish", middleware.RequirePermission(rbac.ChangeVendor), a.republishVendors)
 			mut.PUT("/app-settings/:name", middleware.RequireAnyPermission(rbac.ManageApprovalChains, rbac.ManageSupplierSettings, rbac.ChangeBudget), a.putAppSetting)
@@ -671,4 +689,12 @@ func (a *API) listUnlinkedItems(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": rows})
+}
+
+// chainStore is procurement's chainstore when APPROVAL_CHAINS_FROM_DB is on.
+func (a *API) chainStore() *chainstore.Store {
+	if a.procurement == nil {
+		return nil
+	}
+	return a.procurement.ChainStore()
 }

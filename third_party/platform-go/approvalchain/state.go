@@ -75,6 +75,9 @@ type State struct {
 	// "Ops"}. Captured when the chain opens, because ownership at submission is
 	// what the approval refers to.
 	Scope map[string]string `json:"scope,omitempty"`
+	// Measures are the request's values other than its amount that desks may
+	// engage on. See Options.Measures.
+	Measures map[string]float64 `json:"measures,omitempty"`
 }
 
 // Actor is whoever is trying to move the request.
@@ -84,6 +87,10 @@ type Actor struct {
 	// Roles are matched against each desk's role patterns. A plural because
 	// platform tokens carry a roles array — one person can hold two desks.
 	Roles []string
+	// Groups are the actor's group memberships (iag-admin groups), matched
+	// exactly against each desk's Groups and, like Roles, against its role
+	// patterns. Services whose tokens carry both fill both.
+	Groups []string
 	// Admin lets the actor act on any desk. Every admin action is recorded with
 	// Override set, so a bypass is always visible in history.
 	Admin bool
@@ -113,7 +120,21 @@ func New(chainKey, requester string, opt Options) State {
 		Requester:  strings.TrimSpace(requester),
 		History:    nil,
 		Scope:      cloneScope(opt.Scope),
+		Measures:   cloneMeasures(opt.Measures),
 	}
+}
+
+func cloneMeasures(in map[string]float64) map[string]float64 {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]float64, len(in))
+	for k, v := range in {
+		if k = strings.TrimSpace(k); k != "" {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // cloneScope copies a scope map, dropping blank values so a missing attribute
@@ -137,7 +158,7 @@ func cloneScope(in map[string]string) map[string]string {
 // Options reconstructs the request shape this state was opened with, so callers
 // need not carry amount and skips separately.
 func (s State) Options() Options {
-	return Options{Amount: s.Amount, Skip: s.Skip, Scope: s.Scope}
+	return Options{Amount: s.Amount, Skip: append([]DeskKey(nil), s.Skip...), Scope: cloneScope(s.Scope), Measures: cloneMeasures(s.Measures)}
 }
 
 // LastReason returns the most recent rejection or amendment reason, which is
@@ -158,6 +179,7 @@ func (s State) clone() State {
 	out.Skip = append([]DeskKey(nil), s.Skip...)
 	out.History = append([]Step(nil), s.History...)
 	out.Scope = cloneScope(s.Scope)
+	out.Measures = cloneMeasures(s.Measures)
 	return out
 }
 

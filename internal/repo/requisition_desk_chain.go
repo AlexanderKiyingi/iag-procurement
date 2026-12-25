@@ -31,6 +31,9 @@ const (
 // table. Definitions are read once and cached; call ReloadDeskChains after an
 // edit.
 func (p *Procurement) DeskEngine(ctx context.Context) (*approvalchain.Engine, error) {
+	if st := p.ChainStore(); st != nil {
+		return st.Engine(ctx)
+	}
 	p.deskMu.RLock()
 	eng := p.deskEngine
 	p.deskMu.RUnlock()
@@ -42,6 +45,9 @@ func (p *Procurement) DeskEngine(ctx context.Context) (*approvalchain.Engine, er
 
 // ReloadDeskChains re-reads the desk matrix and rebuilds the engine.
 func (p *Procurement) ReloadDeskChains(ctx context.Context) (*approvalchain.Engine, error) {
+	if st := p.ChainStore(); st != nil {
+		return st.Reload(ctx)
+	}
 	chains, err := p.loadDeskChains(ctx)
 	if err != nil {
 		return nil, err
@@ -475,7 +481,12 @@ func (p *Procurement) openDeskChainTx(
 		return approvalchain.State{}, fmt.Errorf("%w: requisition is already on a desk chain", ErrConflict)
 	}
 
-	if err := validateDeskSkips(ctx, tx, chainKey, skip); err != nil {
+	if err := p.validateDeskSkips(ctx, tx, chainKey, skip); err != nil {
+		return approvalchain.State{}, err
+	}
+	// With chainstore on, the request keeps the version it opened on.
+	chainKey, err := p.pinChainKey(ctx, chainKey)
+	if err != nil {
 		return approvalchain.State{}, err
 	}
 
@@ -627,7 +638,7 @@ func (p *Procurement) applyDeskTransition(
 	if outcome := terminalOutcome(after.Status); outcome != "" {
 		// The stores path issues from stock: no money moves, so nothing is
 		// pre-committed (and nothing was, so a rejection releases nothing).
-		if after.ChainKey != ChainMaterialStores {
+		if baseChainKey(after.ChainKey) != ChainMaterialStores {
 			if err := p.applyBudgetCommitment(
 				ctx, tx, requisitionID, outcome, budgetCommitted, preReleased, req.BudgetID, money(req.Total)); err != nil {
 				return approvalchain.State{}, err
@@ -970,7 +981,7 @@ func (p *Procurement) DeskRecipients(
 		if err := rows.Scan(&email, &group); err != nil {
 			return nil, err
 		}
-		if !d.Matches(group) {
+		if !d.HeldByName(group) {
 			continue
 		}
 		if strings.EqualFold(strings.TrimSpace(email), strings.TrimSpace(excludeRequester)) {
@@ -1036,11 +1047,17 @@ func amountBanded(minAmount float64) bool { return minAmount > 0 }
 // validateDeskSkips refuses any skip that names a desk the chain does not mark
 // skippable (requisition_approval_desks.skippable), and any amount-banded desk
 // always.
-func validateDeskSkips(ctx context.Context, q querier, chainKey string, skip []approvalchain.DeskKey) error {
+func (p *Procurement) validateDeskSkips(ctx context.Context, q querier, chainKey string, skip []approvalchain.DeskKey) error {
 	if len(skip) == 0 {
 		return nil
 	}
-	allowed, err := skippableDesks(ctx, q, chainKey)
+	var allowed []string
+	var err error
+	if st := p.ChainStore(); st != nil {
+		allowed, err = st.Skippable(ctx, chainKey)
+	} else {
+		allowed, err = skippableDesks(ctx, q, chainKey)
+	}
 	if err != nil {
 		return err
 	}
@@ -1078,6 +1095,27 @@ func skippableDesks(ctx context.Context, q querier, chainKey string) ([]string, 
 
 // SkippableDesks lists, per chain, the desks a caller may skip.
 func (p *Procurement) SkippableDesks(ctx context.Context) (map[string][]string, error) {
+	st := p.ChainStore()
+	if st == nil {
+		return p.skippableFromRows(ctx)
+	}
+	defs, err := st.Active(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for _, d := range defs {
+		for _, k := range d.Desks {
+			if k.Skippable && k.MinValue <= 0 {
+				out[d.Key] = append(out[d.Key], k.Key)
+			}
+		}
+	}
+	return out, nil
+}
+
+// skippableFromRows reads skippable desks from requisition_approval_desks.
+func (p *Procurement) skippableFromRows(ctx context.Context) (map[string][]string, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT chain_key, desk FROM requisition_approval_desks
 		WHERE skippable AND min_amount <= 0 ORDER BY chain_key, position`)
