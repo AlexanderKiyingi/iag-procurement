@@ -110,6 +110,12 @@ func (a *API) Mount(r *gin.Engine) {
 		{
 			sec.GET("/auth/me", a.getMe)
 
+			// The app's own settings (request-email contacts, enabled tabs,
+			// company details, ...): read by anyone signed in, so a requester
+			// sees the same tabs; changed under mut below (migration 073).
+			sec.GET("/app-settings", a.listAppSettings)
+			sec.GET("/app-settings/:name", a.getAppSetting)
+
 			// Failures the frontend saw (failed saves, writes this deployment
 			// has nowhere to put) go to the audit log rather than the screen.
 			// Any signed-in caller; the actor comes from the token.
@@ -224,6 +230,7 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.POST("/admin/approval-chains/reload", middleware.RequirePermission(rbac.ManageApprovalChains), a.reloadDeskChains)
 			mut.PUT("/admin/approval-tiers/:kind", middleware.RequirePermission(rbac.ManageApprovalChains), a.putApprovalTiers)
 			mut.POST("/admin/vendors/republish", middleware.RequirePermission(rbac.ChangeVendor), a.republishVendors)
+			mut.PUT("/app-settings/:name", middleware.RequireAnyPermission(rbac.ManageApprovalChains, rbac.ManageSupplierSettings, rbac.ChangeBudget), a.putAppSetting)
 			mut.POST("/purchase-orders", middleware.RequirePermission(rbac.AddPurchaseOrder), a.postPurchaseOrder)
 			mut.PATCH("/purchase-orders/:id", middleware.RequirePermission(rbac.ChangePurchaseOrder), a.patchPurchaseOrder)
 			mut.PUT("/purchase-orders/:id/contract", middleware.RequirePermission(rbac.ChangePurchaseOrder), a.putPOContract)
