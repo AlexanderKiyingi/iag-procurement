@@ -80,3 +80,59 @@ func TestLowStockScanRefreshesOpenRequests(t *testing.T) {
 		t.Fatalf("a signed request was re-priced: total=%v", gotTotal)
 	}
 }
+
+// (An older warehouse that does not name the stock pool: restocks are keyed on
+// SKU and charged department.)
+//
+// Naming a using department for an item whose restock request was raised
+// without one fills that request in; it does not raise a second request for
+// the same shortage. Production raised 13 such pairs on 25 Dec 2026.
+func TestLowStockDepartmentNamedLaterRaisesNoDuplicate(t *testing.T) {
+	p, ctx := testProcurement(t)
+	dept := uniqueDept()
+	sku := "LSD-" + strings.ToUpper(uuid.NewString()[:6])
+	if _, err := p.CreateItem(ctx, sku, "Nails", "Hardware", "kg", 0, 0, 0, "UGX", "", nil, "t"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	report := func(dept string) LowStock {
+		return ParseLowStock(map[string]any{"sku": sku, "name": "Nails", "uom": "kg", "qty": 1.0, "min_qty": 5.0, "department": dept})
+	}
+	if report("").HasStockDepartment {
+		t.Fatal("test needs a report without stock_department")
+	}
+
+	r, created, err := p.RaiseLowStockRequisition(ctx, report(""), "", "evt-a", now)
+	if err != nil || !created {
+		t.Fatalf("raise: %v %v", created, err)
+	}
+
+	if _, created, err := p.RaiseLowStockRequisition(ctx, report(dept), "", "evt-b", now.Add(time.Hour)); err != nil || created {
+		t.Fatalf("department named later must not raise another: created=%v err=%v", created, err)
+	}
+	var n int
+	var gotDept string
+	if err := p.pool.QueryRow(ctx, `SELECT count(*) FROM requisitions WHERE origin_system = $1 AND origin_ref LIKE $2`, OriginWarehouse, "lowstock:"+sku+":%").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.pool.QueryRow(ctx, `SELECT COALESCE(dept,'') FROM requisitions WHERE id::text = $1`, r.ID).Scan(&gotDept); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || gotDept != dept {
+		t.Fatalf("requests=%d dept=%q, want 1 request charged to %q", n, gotDept, dept)
+	}
+
+	// Once that request is closed, the department's own restock is raised.
+	if _, err := p.pool.Exec(ctx, `UPDATE requisitions SET status = 'rejected' WHERE id::text = $1`, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, created, err := p.RaiseLowStockRequisition(ctx, report(dept), "", "evt-c", now.Add(2*time.Hour)); err != nil || !created {
+		t.Fatalf("after the old request closed: created=%v err=%v", created, err)
+	}
+
+	// A different department still gets its own request (keyed per department).
+	other := uniqueDept()
+	if _, created, err := p.RaiseLowStockRequisition(ctx, report(other), "", "evt-d", now.Add(3*time.Hour)); err != nil || !created {
+		t.Fatalf("another department: created=%v err=%v", created, err)
+	}
+}

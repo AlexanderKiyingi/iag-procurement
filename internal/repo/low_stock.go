@@ -165,6 +165,8 @@ const openReqStatus = `lower(status) IN ('draft', 'pending approval', 'approved'
 //   - It does not (older warehouse): restocks are keyed on (SKU, charged
 //     department), as before. Open restocks keyed on the stock pool for the
 //     same SKU also count, so rolling the warehouse back raises no duplicates.
+//     An open restock raised with no department also counts once one is
+//     named: it is the same shortage, and refreshOpenLowStock fills it in.
 func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, fallbackDept, eventID string, now time.Time) (row *models.Requisition, created bool, err error) {
 	if l.SKU == "" {
 		return nil, false, nil
@@ -211,8 +213,14 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 			      AND lower(btrim(dept)) = $4
 			      AND (`+openReqStatus+` OR origin_ref = $3 || $5))
 			    OR (left(origin_ref, length($6)) = $6 AND `+openReqStatus+`)
+			    OR (left(origin_ref, length($7)) = $7 AND `+openReqStatus+`)
 			  ))`,
 			OriginWarehouse, prefix, lowStockLegacyRefPrefix(l.SKU), deptKey, month, lowStockPoolSKUPrefix(l.SKU),
+			// A request still open from before the item had a using department is
+			// the same shortage: refresh fills its department in. Without this the
+			// first scan after a department is set raised a second request
+			// (13 pairs in production on 25 Dec).
+			lowStockRefPrefix(l.SKU, ""),
 		).Scan(&seen)
 	}
 	if err != nil {
