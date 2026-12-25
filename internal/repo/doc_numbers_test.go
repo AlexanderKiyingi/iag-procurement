@@ -30,29 +30,25 @@ func TestNewDocNoForUsesKampalaYear(t *testing.T) {
 		{"2027 proper", time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC), "PR-2027-"},
 		{"2030", time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC), "PR-2030-"},
 	}
-	shape := regexp.MustCompile(`^PR-\d{4}-[0-9a-f]{8}$`)
 	for _, c := range cases {
-		got := newDocNoFor(docKindRequisition, c.at)
-		if !strings.HasPrefix(got, c.want) || !shape.MatchString(got) {
-			t.Errorf("%s: newDocNoFor(%s) = %q, want prefix %q and shape PR-YYYY-xxxxxxxx", c.name, c.at.Format(time.RFC3339), got, c.want)
+		got := docPrefixFor(docKindRequisition, c.at) + "-"
+		if got != c.want {
+			t.Errorf("%s: docPrefixFor(%s) = %q, want %q", c.name, c.at.Format(time.RFC3339), got, c.want)
 		}
 	}
-	if got := newDocNoFor(docKindPurchaseOrder, time.Date(2026, 12, 31, 22, 0, 0, 0, time.UTC)); !strings.HasPrefix(got, "PO-2027-") {
-		t.Errorf("PO at the year boundary = %q, want PO-2027-…", got)
-	}
-	if a, b := newDocNoFor("PR", time.Now()), newDocNoFor("PR", time.Now()); a == b {
-		t.Errorf("two numbers in a row were equal: %q", a)
+	if got := docPrefixFor(docKindPurchaseOrder, time.Date(2026, 12, 31, 22, 0, 0, 0, time.UTC)); got != "PO-2027" {
+		t.Errorf("PO at the year boundary = %q, want PO-2027", got)
 	}
 }
 
 // No call site may write a year into a document number prefix again: every
-// year-stamped number goes through newDocNoFor.
+// year-stamped number goes through insertWithDocNo / docPrefixFor.
 func TestNoHardcodedYearInDocNumbers(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	literal := regexp.MustCompile(`newDocNo\("[^"]*\d{4}[^"]*"\)`)
+	literal := regexp.MustCompile(`(?:insertWithPlainDocNo\([^,]+,[^,]+,|nextSeqNo\([^,]+,[^,]+,[^,]+,)\s*"[^"]*\d{4}[^"]*"`)
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
@@ -62,7 +58,7 @@ func TestNoHardcodedYearInDocNumbers(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, m := range literal.FindAll(src, -1) {
-			t.Errorf("%s: %s hardcodes a year; use newDocNoFor(kind, date)", f, m)
+			t.Errorf("%s: %s hardcodes a year; use insertWithDocNo(kind, date)", f, m)
 		}
 	}
 }
@@ -202,19 +198,22 @@ func TestInsertWithDocNoRetriesOnCollision(t *testing.T) {
 // seq (the last one repeating); other prefixes mint as usual.
 func forcePlainDocNos(t *testing.T, prefix string, seq ...string) *int {
 	t.Helper()
-	prev := plainDocNo
+	prev := forcedDocNo
 	calls := 0
-	plainDocNo = func(p string) string {
+	forcedDocNo = func(p string) (string, bool) {
 		if p != prefix {
-			return prev(p)
+			if prev != nil {
+				return prev(p)
+			}
+			return "", false
 		}
 		calls++
 		if calls <= len(seq) {
-			return seq[calls-1]
+			return seq[calls-1], true
 		}
-		return seq[len(seq)-1]
+		return seq[len(seq)-1], true
 	}
-	t.Cleanup(func() { plainDocNo = prev })
+	t.Cleanup(func() { forcedDocNo = prev })
 	return &calls
 }
 
@@ -320,5 +319,120 @@ func TestPlainDocNoDoesNotRetryOtherUniqueIndexes(t *testing.T) {
 	var n int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM contracts WHERE cm_contract_id = $1`, cmID).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("after other-index clash: n=%d err=%v", n, err)
+	}
+}
+
+// Numbers run in order within a series, and the old random numbers (even an
+// all-digit one) never move the series forward.
+func TestDocNumbersAreSequential(t *testing.T) {
+	pool, _ := budgetControlPool(t)
+	ctx := context.Background()
+	// A year no other test writes, cleared first so reruns on the same
+	// database start from an empty series.
+	at := time.Date(2031, 5, 1, 9, 0, 0, 0, time.UTC)
+	if _, err := pool.Exec(ctx, `DELETE FROM requisitions WHERE doc_no LIKE 'PR-2031-%' OR doc_no LIKE 'PR-2032-%'`); err != nil {
+		t.Fatalf("clear series: %v", err)
+	}
+	seed := func(no string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, total, currency)
+			VALUES ($1,'Seed','Ops','t','Medium','Draft',now(),1,'UGX')`, no); err != nil {
+			t.Fatalf("seed %s: %v", no, err)
+		}
+	}
+	seed("PR-2031-12345678") // old style, all digits: must be ignored
+	seed("PR-2031-3ab23e73") // old style hex
+	ins := func() string {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		got, err := insertWithDocNo(ctx, tx, docKindRequisition, at, requisitionsDocNoKey, func(q pgx.Tx, docNo string) error {
+			_, err := q.Exec(ctx, `INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, total, currency)
+				VALUES ($1,'Seq','Ops','t','Medium','Draft',now(),1,'UGX')`, docNo)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("insertWithDocNo: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if a, b := ins(), ins(); a != "PR-2031-0001" || b != "PR-2031-0002" {
+		t.Fatalf("got %q then %q, want PR-2031-0001 then PR-2031-0002", a, b)
+	}
+	seed("PR-2031-0041") // a hand-entered number in the series moves it on
+	if c := ins(); c != "PR-2031-0042" {
+		t.Fatalf("after PR-2031-0041 got %q, want PR-2031-0042", c)
+	}
+	// Another year is its own series.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if n, err := nextSeqNo(ctx, tx, seriesByIndex[requisitionsDocNoKey], "PR-2032"); err != nil || n != "PR-2032-0001" {
+		t.Fatalf("PR-2032: got %q err=%v", n, err)
+	}
+	// Every index the helpers retry on has a series to read from.
+	for _, idx := range []string{requisitionsDocNoKey, purchaseOrdersDocNoKey, rfqsDocNoKey, grnsDocNoKey, contractsDocNoKey, rfqQuotesDocNoKey, paymentsReferenceKey} {
+		s, ok := seriesByIndex[idx]
+		if !ok {
+			t.Errorf("no series for %s", idx)
+			continue
+		}
+		if _, err := nextSeqNo(ctx, tx, s, "ZZ"); err != nil {
+			t.Errorf("%s (%s.%s): %v", idx, s.table, s.column, err)
+		}
+	}
+	for _, s := range []docSeries{deliveryNoteSeries, invoiceNoSeries} {
+		if _, err := nextSeqNo(ctx, tx, s, "ZZ"); err != nil {
+			t.Errorf("%s.%s: %v", s.table, s.column, err)
+		}
+	}
+}
+
+// Every unique index a numbering helper is called with must map to the column
+// its next number is read from; a missing one fails the create at run time.
+func TestEveryNumberedIndexHasASeries(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := regexp.MustCompile(`insertWith(?:Plain)?DocNo\(ctx, tx, [^,]+, (?:[^,]+, )?([A-Za-z]+DocNoKey|[A-Za-z]+ReferenceKey),`)
+	known := map[string]string{
+		"requisitionsDocNoKey": requisitionsDocNoKey, "purchaseOrdersDocNoKey": purchaseOrdersDocNoKey,
+		"rfqsDocNoKey": rfqsDocNoKey, "grnsDocNoKey": grnsDocNoKey, "contractsDocNoKey": contractsDocNoKey,
+		"rfqQuotesDocNoKey": rfqQuotesDocNoKey, "paymentsReferenceKey": paymentsReferenceKey,
+		"supplierReturnsDocNoKey": supplierReturnsDocNoKey, "claimNotesDocNoKey": claimNotesDocNoKey,
+	}
+	seen := 0
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") || f == "doc_numbers.go" {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range call.FindAllSubmatch(src, -1) {
+			seen++
+			name := string(m[1])
+			idx, ok := known[name]
+			if !ok {
+				t.Errorf("%s: %s is not listed in this test; add it here and to seriesByIndex", f, name)
+				continue
+			}
+			if _, ok := seriesByIndex[idx]; !ok {
+				t.Errorf("%s: %s has no entry in seriesByIndex", f, name)
+			}
+		}
+	}
+	if seen < 10 {
+		t.Fatalf("matched only %d numbering calls; the pattern no longer fits the code", seen)
 	}
 }

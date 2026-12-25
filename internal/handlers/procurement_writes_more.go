@@ -101,6 +101,11 @@ func (a *API) postBudget(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	dept, ok := a.checkDepartment(c, body.Dept)
+	if !ok {
+		return
+	}
+	body.Dept = dept
 	row, err := a.procurement.CreateBudget(c.Request.Context(),
 		strings.TrimSpace(body.Code), strings.TrimSpace(body.Period), body.Allocated, strings.TrimSpace(body.Dept),
 		authActorEmail(c))

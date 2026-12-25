@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"github.com/google/uuid"
 
 	"iag-procurement/backend/internal/events"
@@ -305,5 +306,25 @@ func TestRequisitionLinesConvertUnits(t *testing.T) {
 	asRead := []RequisitionLineInput{{ItemID: it.ID, Qty: 120, UOM: "kg", EstUnitPrice: 7000}, in[1]}
 	if same, err := sameRequisitionLines(ctx, tx, reqID, asRead); err != nil || !same {
 		t.Errorf("lines as read are unchanged: %v %v", same, err)
+	}
+}
+
+// A unit Finance adds after start-up converts on a followed kg item, with no
+// redeploy: the line conversion reads uom.Default() at use.
+func TestResolveItemLineAppliedUnit(t *testing.T) {
+	p, ctx := testProcurement(t)
+	defer SetUOMStrict(false)
+	t.Cleanup(func() { uom.Apply(nil, nil) })
+	uom.Apply(nil, nil)
+	it := followedItem(t, p, ctx, "kg", bag60)
+
+	SetUOMStrict(true)
+	if _, err := ResolveItemLine(ctx, p.pool, it.ID, 10, "xlb", 100, "purchase"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("xlb before it is applied: %v", err)
+	}
+	uom.Apply([]uom.Unit{{Code: "xlb", Name: "Test pound", Symbol: "xlb", Family: uom.Mass, ToRef: 0.45359237, Decimals: 3, Active: true}}, nil)
+	u, err := ResolveItemLine(ctx, p.pool, it.ID, 10, "xlb", 100, "purchase")
+	if err != nil || u.BaseUOM != "kg" || u.EnteredUOM != "xlb" || u.BaseQty < 4.535 || u.BaseQty > 4.536 {
+		t.Fatalf("10 xlb: %+v %v", u, err)
 	}
 }

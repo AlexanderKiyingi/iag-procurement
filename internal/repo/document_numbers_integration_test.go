@@ -19,9 +19,12 @@ import (
 // TEST_DATABASE_URL.
 
 var (
-	prNo  = regexp.MustCompile(`^PR-\d{4}-[0-9a-f]{8}$`)
-	poNo  = regexp.MustCompile(`^PO-\d{4}-[0-9a-f]{8}$`)
-	rfqNo = regexp.MustCompile(`^RFQ-[0-9a-f]{8}$`)
+	// Minted on create: in order, PR-2027-0001.
+	prNo = regexp.MustCompile(`^PR-\d{4}-\d{4,6}$`)
+	// Backfilled by migration 052 for rows from before 031: random hex.
+	prOld  = regexp.MustCompile(`^PR-\d{4}-[0-9a-f]{8}$`)
+	poOld  = regexp.MustCompile(`^PO-\d{4}-[0-9a-f]{8}$`)
+	rfqOld = regexp.MustCompile(`^RFQ-[0-9a-f]{8}$`)
 )
 
 func TestRequisitionNumbersAreMintedAndDistinct(t *testing.T) {
@@ -132,19 +135,19 @@ func TestBackfillNumbersOldRows(t *testing.T) {
 		return *v
 	}
 	r1, r2 := docNo("requisitions", oldReq), docNo("requisitions", oldReq2)
-	if !prNo.MatchString(r1) || !strings.HasPrefix(r1, "PR-2025-") {
+	if !prOld.MatchString(r1) || !strings.HasPrefix(r1, "PR-2025-") {
 		t.Errorf("legacy requisition got %q, want PR-2025-xxxxxxxx", r1)
 	}
-	if !prNo.MatchString(r2) || !strings.HasPrefix(r2, "PR-2026-") {
+	if !prOld.MatchString(r2) || !strings.HasPrefix(r2, "PR-2026-") {
 		t.Errorf("legacy requisition 2 got %q, want PR-2026-xxxxxxxx", r2)
 	}
 	if r1 == r2 {
 		t.Errorf("two legacy rows got the same number %q", r1)
 	}
-	if po := docNo("purchase_orders", oldPO); !poNo.MatchString(po) || !strings.HasPrefix(po, "PO-2025-") {
+	if po := docNo("purchase_orders", oldPO); !poOld.MatchString(po) || !strings.HasPrefix(po, "PO-2025-") {
 		t.Errorf("legacy PO got %q, want PO-2025-xxxxxxxx", po)
 	}
-	if rfq := docNo("rfqs", oldRFQ); !rfqNo.MatchString(rfq) {
+	if rfq := docNo("rfqs", oldRFQ); !rfqOld.MatchString(rfq) {
 		t.Errorf("legacy RFQ got %q, want RFQ-xxxxxxxx", rfq)
 	}
 	if got := docNo("requisitions", keptReq); got != kept {

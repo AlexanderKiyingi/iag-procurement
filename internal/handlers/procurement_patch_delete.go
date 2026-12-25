@@ -103,6 +103,14 @@ func (a *API) patchRequisition(c *gin.Context) {
 		return
 	}
 
+	if body.Dept != nil {
+		dept, ok := a.checkDepartment(c, *body.Dept)
+		if !ok {
+			return
+		}
+		body.Dept = &dept
+	}
+
 	// Reject unknown status values so a typo can't silently no-op the
 	// downstream approval flow (only "approved"/"rejected" trigger events).
 	if body.Status != nil && !validRequisitionStatuses[strings.ToLower(strings.TrimSpace(*body.Status))] {

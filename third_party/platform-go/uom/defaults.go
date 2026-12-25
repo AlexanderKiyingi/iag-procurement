@@ -70,7 +70,9 @@ var DefaultUnits = []Unit{
 	{Code: "km_per_L", Name: "Kilometres per litre", Symbol: "km/L", Family: Other, Decimals: 2, UCUMCode: "km/L"},
 	{Code: "bar", Name: "Bar", Symbol: "bar", Family: Other, Decimals: 2, ISOCode: "BAR", UCUMCode: "bar"},
 	{Code: "psi", Name: "Pounds per square inch", Symbol: "psi", Family: Other, Decimals: 1, ISOCode: "PS", UCUMCode: "[psi]"},
-	{Code: "kWh", Name: "Kilowatt hour", Symbol: "kWh", Family: Other, Decimals: 2, ISOCode: "KWH", UCUMCode: "kW.h"},
+	// Energy, reference kWh (electric vehicles' "fuel").
+	{Code: "kWh", Name: "Kilowatt hour", Symbol: "kWh", Family: Energy, ToRef: 1, Decimals: 2, ISOCode: "KWH", UCUMCode: "kW.h"},
+	{Code: "MJ", Name: "Megajoule", Symbol: "MJ", Family: Energy, ToRef: 1 / 3.6, Decimals: 2, ISOCode: "3B", UCUMCode: "MJ"},
 	{Code: "rpm", Name: "Revolutions per minute", Symbol: "rpm", Family: Other, Decimals: 0, ISOCode: "RPM", UCUMCode: "{rpm}"},
 }
 
@@ -122,5 +124,4 @@ var defaultCatalogue = func() *Catalogue {
 	return NewCatalogue(us, DefaultAliases)
 }()
 
-// Default returns the starter catalogue (every unit active).
-func Default() *Catalogue { return defaultCatalogue }
+// Default() (live.go) returns this catalogue until finance's list is applied.

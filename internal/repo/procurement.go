@@ -2,8 +2,6 @@ package repo
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"strings"
 	"sync"
@@ -84,23 +82,6 @@ const DefaultInvoiceVariancePct = 2.0
 // differ from its PO total and still be approved with no variance resolution
 // recorded (see config.InvoiceVariancePct).
 func (p *Procurement) SetInvoiceVarianceTolerance(pct float64) { p.invoiceVariancePct = pct }
-
-// newDocNo builds the human-facing number for a document: the number a person
-// quotes in an email or writes on a delivery note.
-//
-// It used to be the primary key, which is why it was called newProcurementID.
-// Migration 027 retyped every id column to UUID and every insert that carried
-// one of these started failing with "invalid input syntax for type uuid" —
-// migration 031 moved the number to its own doc_no column and left the key to
-// the column's own DEFAULT gen_random_uuid().
-//
-// Requisition and PO numbers carry their year: build those with newDocNoFor,
-// never with a year written into the prefix.
-func newDocNo(prefix string) string {
-	var b [4]byte
-	_, _ = rand.Read(b[:])
-	return fmt.Sprintf("%s-%s", prefix, hex.EncodeToString(b[:]))
-}
 
 // CreateRequisition inserts a requisition and an audit trail row.
 func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, requester, priority, status string, neededBy *time.Time, total float64, currency, budgetID, notes, auditUser string, assignment ...RequisitionAssignment) (*models.Requisition, error) {

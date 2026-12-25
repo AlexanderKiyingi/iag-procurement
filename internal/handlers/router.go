@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"iag-procurement/backend/internal/hrdept"
+
 	"context"
 	"log"
 	"net/http"
@@ -39,6 +41,7 @@ type API struct {
 	platformAuth *middleware.PlatformAuth
 	publisher    *events.Publisher
 	files        presignPutter
+	departments  *hrdept.Source
 }
 
 func NewAPI(d Deps) *API {
@@ -55,6 +58,7 @@ func NewAPI(d Deps) *API {
 		audit:        d.Audit,
 		platformAuth: d.PlatformAuth,
 		publisher:    d.Publisher,
+		departments:  d.HRDepartments,
 		// A typed nil would make the interface non-nil and defeat the guard
 		// in the handlers, so leave it unset when storage is unconfigured.
 		files: func() presignPutter {
@@ -108,6 +112,12 @@ func (a *API) Mount(r *gin.Engine) {
 		{
 			sec.GET("/auth/me", a.getMe)
 
+			// The app's own settings (request-email contacts, enabled tabs,
+			// company details, ...): read by anyone signed in, so a requester
+			// sees the same tabs; changed under mut below (migration 073).
+			sec.GET("/app-settings", a.listAppSettings)
+			sec.GET("/app-settings/:name", a.getAppSetting)
+
 			// Failures the frontend saw (failed saves, writes this deployment
 			// has nowhere to put) go to the audit log rather than the screen.
 			// Any signed-in caller; the actor comes from the token.
@@ -151,6 +161,13 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/requisitions/:id/desk", a.getRequisitionDeskProgress)
 				// The queue: what is waiting on the caller's own desks.
 				data.GET("/approvals/desk", a.approvalDesk)
+				// Requisitions and orders waiting on a plain (non-desk)
+				// approval that the caller may sign next.
+				data.GET("/approvals/direct", a.directApprovals)
+				// Switches the screens need, and HR's departments for the
+				// department picker (HR owns departments).
+				data.GET("/capabilities", a.getCapabilities)
+				data.GET("/departments", a.listDepartments)
 				data.GET("/rfqs", a.listRfqs)
 				data.GET("/rfqs/:id", a.getRfq)
 				data.GET("/rfqs/:id/quotes", a.listRfqQuotes)
@@ -231,6 +248,7 @@ func (a *API) Mount(r *gin.Engine) {
 			}
 			mut.PUT("/admin/approval-tiers/:kind", middleware.RequirePermission(rbac.ManageApprovalChains), a.putApprovalTiers)
 			mut.POST("/admin/vendors/republish", middleware.RequirePermission(rbac.ChangeVendor), a.republishVendors)
+			mut.PUT("/app-settings/:name", middleware.RequireAnyPermission(rbac.ManageApprovalChains, rbac.ManageSupplierSettings, rbac.ChangeBudget), a.putAppSetting)
 			mut.POST("/purchase-orders", middleware.RequirePermission(rbac.AddPurchaseOrder), a.postPurchaseOrder)
 			mut.PATCH("/purchase-orders/:id", middleware.RequirePermission(rbac.ChangePurchaseOrder), a.patchPurchaseOrder)
 			mut.PUT("/purchase-orders/:id/contract", middleware.RequirePermission(rbac.ChangePurchaseOrder), a.putPOContract)
@@ -316,6 +334,9 @@ func (a *API) Mount(r *gin.Engine) {
 			al := sec.Group("")
 			al.Use(middleware.RequirePermission(rbac.ViewAPIAudit))
 			al.GET("/admin/audit-logs", a.listAPIAuditLogs)
+			// Every setting, for IAG Admin's Procurement page. Same guard as
+			// the audit log: this service has no separate admin-read permission.
+			al.GET("/admin/settings", gin.WrapF(SettingsRegistry(a.cfg).Handler()))
 
 			bp := sec.Group("")
 			bp.Use(middleware.RequirePermission(rbac.ManageBudgetPeriod))
