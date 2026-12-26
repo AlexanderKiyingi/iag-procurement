@@ -263,6 +263,15 @@ func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, b
 	if !poTotal.IsPositive() {
 		return nil
 	}
+	// A draft reserves nothing and leaves the requisition's pre-commit alone;
+	// the reservation is taken when the order leaves Draft (see UpdatePurchaseOrder).
+	var poStatus string
+	if err := tx.QueryRow(ctx, `SELECT status FROM purchase_orders WHERE id = $1`, poID).Scan(&poStatus); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if strings.EqualFold(strings.TrimSpace(poStatus), "draft") {
+		return nil
+	}
 
 	// 1) Liquidate the source requisition's pre-encumbrance once. FOR UPDATE on
 	// the requisition stops two sibling POs both seeing pre_released=false.
@@ -326,6 +335,73 @@ func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, b
 		return err
 	}
 	return p.enqueueBudgetCommitmentSnapshot(ctx, tx, budgetID)
+}
+
+// restoreRequisitionPreCommit undoes applyPOEncumbrance's conversion of the
+// requisition's pre-commit when a PO goes back to Draft: the frozen base amount
+// is reserved again and pre_released cleared, so the requisition holds its
+// estimate until an order is submitted again. It does nothing when the
+// requisition never pre-committed, when its pre-commit was never converted, or
+// when another live order of the same requisition still carries the
+// conversion (that order's commitment stands in for it).
+func (p *Procurement) restoreRequisitionPreCommit(ctx context.Context, tx pgx.Tx, poID, reqID string) error {
+	reqID = strings.TrimSpace(reqID)
+	if reqID == "" {
+		return nil
+	}
+	var reqBudget string
+	var reqTotal decimal.Decimal
+	var reqPre, reqReleased bool
+	err := tx.QueryRow(ctx, `
+		SELECT COALESCE(budget_id::text, ''), total, budget_committed, pre_released
+		FROM requisitions WHERE id = $1 FOR UPDATE`, reqID,
+	).Scan(&reqBudget, &reqTotal, &reqPre, &reqReleased)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !reqPre || !reqReleased || strings.TrimSpace(reqBudget) == "" || !reqTotal.IsPositive() {
+		return nil
+	}
+	var others bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM purchase_orders WHERE requisition_id = $1 AND id <> $2 AND budget_committed)`,
+		reqID, poID).Scan(&others); err != nil {
+		return err
+	}
+	if others {
+		return nil
+	}
+	baseReq, err := p.stampedBaseAmount(ctx, tx, "requisitions", reqID, reqTotal, false)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE budgets
+		SET pre_committed = pre_committed + $2,
+		    remaining = allocated - (pre_committed + $2) - committed - spent
+		WHERE id = $1`, reqBudget, baseReq); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE requisitions SET pre_released = FALSE WHERE id = $1`, reqID); err != nil {
+		return err
+	}
+	return p.enqueueBudgetCommitmentSnapshot(ctx, tx, reqBudget)
+}
+
+// releasePOReservation gives back everything a PO holds when it returns to
+// Draft: the unreceived part of its commitment, and the requisition's
+// pre-commit if this order had converted it. Idempotent on budget_committed.
+func (p *Procurement) releasePOReservation(ctx context.Context, tx pgx.Tx, poID, budgetID, reqID string, total, spentRecognized decimal.Decimal) error {
+	if err := p.releasePOEncumbrance(ctx, tx, poID, budgetID, total, spentRecognized); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET budget_committed = FALSE WHERE id = $1`, poID); err != nil {
+		return err
+	}
+	return p.restoreRequisitionPreCommit(ctx, tx, poID, reqID)
 }
 
 // releasePOEncumbrance reverses the open (un-received) portion of a PO's firm
