@@ -234,7 +234,7 @@ func SettingsRegistry(c *config.Config) *settings.Registry {
 		settings.Setting{
 			Key: "PROCUREMENT_LOW_STOCK_DEPT", Group: "Fleet and Warehouse", Kind: settings.Text,
 			Label:       "Department charged for low-stock requisitions",
-			Description: "Used when Warehouse names no department.",
+			Description: "Used when Warehouse names no department. For shared (General) stock the in-app setting lowstock.shared-department takes precedence when it is set.",
 			ConnectsTo:  "warehouse",
 			Current:     func() any { return c.LowStockDept },
 		},
