@@ -352,3 +352,22 @@ func TestSupplierReturnMigrationRunsTwice(t *testing.T) {
 		}
 	}
 }
+
+// A receipt with a supplier return raised from it cannot be deleted: the
+// return keeps it (ON DELETE RESTRICT). The delete is refused as a conflict
+// with a reason, not a database error, and the receipt stays.
+func TestReceiptWithAReturnCannotBeDeleted(t *testing.T) {
+	p, ctx := outboxProcurement(t)
+	f := receivedOrder(t, p, ctx, 10, 10)
+	if _, err := p.CreateSupplierReturn(ctx, SupplierReturnInput{GrnID: f.grnID,
+		Lines: []SupplierReturnLineInput{{GrnLineID: f.lineID, Qty: 1, Reason: "damaged"}}}, "clerk@x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.DeleteGrn(ctx, f.grnID, "t"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("delete receipt with a return: %v, want a conflict", err)
+	}
+	var n int
+	if err := p.pool.QueryRow(ctx, `SELECT count(*) FROM grns WHERE id::text = $1`, f.grnID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("receipt gone after a refused delete: n=%d err=%v", n, err)
+	}
+}

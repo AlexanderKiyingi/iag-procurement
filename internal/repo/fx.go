@@ -40,6 +40,11 @@ func currencyOrBase(currency string) string {
 	return BaseCurrency()
 }
 
+// fxNow is the clock rate lookups and default rate dates read. A var so
+// tests can stand in the 00:00–03:00 EAT window, when the UTC date is still
+// yesterday.
+var fxNow = time.Now
+
 // LookupFXRateToBase returns the rate to multiply a transactional amount by to
 // get base currency, and whether one is known. Base or blank currency → (1, true).
 func (p *Procurement) LookupFXRateToBase(ctx context.Context, currency string) (float64, bool, error) {
@@ -59,7 +64,10 @@ func (p *Procurement) lookupFXRateToBase(ctx context.Context, tx pgx.Tx, currenc
 		ORDER BY as_of_date DESC LIMIT 1`
 	var rate decimal.Decimal
 	var err error
-	asOf := time.Now().UTC().Format("2006-01-02")
+	// The business day (Africa/Kampala), the same calendar the rates are
+	// saved under: the UTC date lags it from 00:00 to 03:00 EAT, which hid a
+	// rate entered for today until 03:00.
+	asOf := businessDay(fxNow())
 	if tx != nil {
 		err = tx.QueryRow(ctx, q, currency, base, asOf).Scan(&rate)
 	} else {
@@ -140,13 +148,13 @@ func (p *Procurement) UpsertFXRate(ctx context.Context, currency, base string, r
 		return fmt.Errorf("%w: currency equals base currency %s", ErrInvalidArgument, base)
 	}
 	if asOf.IsZero() {
-		asOf = time.Now().UTC()
+		asOf = fxNow()
 	}
 	_, err := p.pool.Exec(ctx, `
 		INSERT INTO fx_rates (currency, base_currency, rate, as_of_date)
 		VALUES ($1, $2, $3, $4::date)
 		ON CONFLICT (currency, base_currency, as_of_date) DO UPDATE SET rate = EXCLUDED.rate`,
-		currency, base, money(rate), asOf.Format("2006-01-02"),
+		currency, base, money(rate), businessDay(asOf),
 	)
 	return err
 }
@@ -164,7 +172,7 @@ func (p *Procurement) DeleteFXRate(ctx context.Context, currency, base string, a
 	}
 	tag, err := p.pool.Exec(ctx, `
 		DELETE FROM fx_rates WHERE currency = $1 AND base_currency = $2 AND as_of_date = $3::date`,
-		currency, base, asOf.Format("2006-01-02"))
+		currency, base, businessDay(asOf))
 	if err != nil {
 		return err
 	}

@@ -1749,6 +1749,21 @@ func (p *Procurement) DeleteGrn(ctx context.Context, id string, auditUser string
 		}
 		return err
 	}
+	// An invoice matched to the receipt, or a supplier return raised from it,
+	// keeps it (both links are ON DELETE RESTRICT). Say so instead of letting
+	// the delete fail as a 500.
+	var invoices, returns int
+	if err := tx.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM invoices WHERE grn_id = $1),
+		       (SELECT count(*) FROM supplier_returns WHERE grn_id = $1)`, id).Scan(&invoices, &returns); err != nil {
+		return err
+	}
+	if invoices > 0 {
+		return fmt.Errorf("%w: this receipt is matched to %d invoice(s); it cannot be deleted", ErrConflict, invoices)
+	}
+	if returns > 0 {
+		return fmt.Errorf("%w: %d supplier return(s) were raised from this receipt; it cannot be deleted", ErrConflict, returns)
+	}
 	// Pass a non-Posted status so recognize() takes the reversal branch.
 	if err := p.recognizePOSpendOnReceipt(ctx, tx, &models.Grn{ID: id, PoID: poOut, Status: "Deleted"}); err != nil {
 		return err
