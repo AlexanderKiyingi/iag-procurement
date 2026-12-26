@@ -22,6 +22,9 @@ import (
 const (
 	financePaymentMade    = "finance.payment.made"
 	financeBudgetUpserted = "finance.budget.upserted"
+	// financeBudgetControlChanged carries a department's (or Finance-wide)
+	// budget control level: hard, warn or off, plus a tolerance.
+	financeBudgetControlChanged = "finance.budget.control_changed"
 )
 
 type FinanceConfig struct {
@@ -128,6 +131,8 @@ func (c *Finance) handle(ctx context.Context, raw []byte) error {
 		return c.handlePaymentMade(ctx, env)
 	case financeBudgetUpserted:
 		return c.handleBudgetUpserted(ctx, env)
+	case financeBudgetControlChanged:
+		return c.handleBudgetControlChanged(ctx, env)
 	case uom.EventUnitCreated, uom.EventUnitUpdated, uom.EventUnitRetired:
 		// Finance owns units: a unit added or changed there is known here at once.
 		// Always on; a malformed event is dropped (retrying cannot fix it).
@@ -193,6 +198,56 @@ func (c *Finance) handlePaymentMade(ctx context.Context, env financeEnvelope) er
 		return err
 	}
 	log.Printf("procurement: reflected finance payment ref=%s for invoice=%s", strings.TrimSpace(d.PaymentRef), invoiceRef)
+	return c.repo.MarkEventProcessed(ctx, env.ID)
+}
+
+type budgetControlChangedData struct {
+	EntityID        string `json:"entityId"`
+	CostCenterCode  string `json:"costCenterCode"` // '' = Finance-wide default
+	AccountCode     string `json:"accountCode"`    // '' = whole department
+	Level           string `json:"level"`          // hard | warn | off
+	TolerancePct    string `json:"tolerancePct"`
+	ToleranceAmount string `json:"toleranceAmount"`
+	Version         int64  `json:"version"`
+	Removed         bool   `json:"removed"`
+}
+
+// handleBudgetControlChanged mirrors a Finance control level. A malformed or
+// stale event is logged and dropped: a retry cannot fix it.
+func (c *Finance) handleBudgetControlChanged(ctx context.Context, env financeEnvelope) error {
+	if env.ID != "" {
+		if done, err := c.repo.IsEventProcessed(ctx, env.ID); err != nil {
+			return err
+		} else if done {
+			return nil
+		}
+	}
+	var d budgetControlChangedData
+	if err := json.Unmarshal(env.Data, &d); err != nil {
+		log.Printf("procurement: dropping unreadable budget control event: %v", err)
+		return c.repo.MarkEventProcessed(ctx, env.ID)
+	}
+	dec := func(s string) decimal.Decimal {
+		v, err := decimal.NewFromString(strings.TrimSpace(s))
+		if err != nil || v.IsNegative() {
+			return decimal.Zero
+		}
+		return v
+	}
+	err := c.repo.ApplyFinanceBudgetControl(ctx, repo.FinanceBudgetControl{
+		EntityID: d.EntityID, Dept: d.CostCenterCode, AccountCode: d.AccountCode,
+		Level: d.Level, TolerancePct: dec(d.TolerancePct), ToleranceAmount: dec(d.ToleranceAmount),
+		Version: d.Version, Removed: d.Removed,
+	})
+	switch {
+	case errors.Is(err, repo.ErrStaleFinanceBudget), errors.Is(err, repo.ErrInvalidArgument):
+		log.Printf("procurement: ignoring finance budget control dept=%s account=%s: %v", d.CostCenterCode, d.AccountCode, err)
+	case err != nil:
+		return err
+	default:
+		log.Printf("procurement: mirrored finance budget control dept=%s account=%s level=%s removed=%v v%d",
+			d.CostCenterCode, d.AccountCode, d.Level, d.Removed, d.Version)
+	}
 	return c.repo.MarkEventProcessed(ctx, env.ID)
 }
 

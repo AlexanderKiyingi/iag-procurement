@@ -18,6 +18,7 @@ import (
 // db: postgres://procurement:procurement@127.0.0.1:5432/procurement) and is
 // skipped otherwise.
 func TestBudgetLifecycle(t *testing.T) {
+	t.Setenv("PROCUREMENT_BUDGET_DEFAULT_CONTROL", "hard") // written for a hard stop
 	url := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
 	if url == "" {
 		t.Skip("set TEST_DATABASE_URL to run the budget lifecycle integration test")

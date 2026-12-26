@@ -72,6 +72,13 @@ func SettingsRegistry(c *config.Config) *settings.Registry {
 			Current:     func() any { return repo.RequireBudget() },
 		},
 		settings.Setting{
+			Key: "PROCUREMENT_BUDGET_DEFAULT_CONTROL", Group: "Budgets", Kind: settings.Choice, Default: "warn",
+			Choices:     []string{"warn", "hard", "off"},
+			Label:       "What an overspend does where Finance set no control level",
+			Description: "warn: it goes through, is marked over budget and the budget holder is told. hard: it is refused. off: it goes through and is only recorded. Finance's control levels (per department) always win over this.",
+			Current:     func() any { return repo.DefaultBudgetLevel() },
+		},
+		settings.Setting{
 			Key: "PROCUREMENT_DEFAULT_BUDGET_ACCOUNT", Group: "Budgets", Kind: settings.Text,
 			Label:       "Finance account charged when a request names none",
 			Description: "The account code (for example 5000) preferred when an imported request has none. Unset: no preference.",

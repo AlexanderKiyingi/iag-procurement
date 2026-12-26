@@ -77,6 +77,7 @@ func setStatus(t *testing.T, p *Procurement, ctx context.Context, poID, st strin
 // A draft reserves nothing; submitting reserves (and is refused over budget);
 // sending it back releases and restores the requisition's pre-commit.
 func TestDraftOrderReservesNothingUntilSubmitted(t *testing.T) {
+	t.Setenv("PROCUREMENT_BUDGET_DEFAULT_CONTROL", "hard") // written for a hard stop
 	p, ctx, f := reserveEnv(t)
 	wantStages(t, p, ctx, f.budgetID, "requisition approved", 600, 0)
 

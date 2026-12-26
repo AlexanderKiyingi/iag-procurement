@@ -40,7 +40,7 @@ func BudgetAlertThresholds() []float64 {
 // maybeEmitBudgetThresholdAlerts writes idempotent alerts when
 // consumed/allocated crosses configured thresholds: an in-app notification plus
 // a pending email (budget_alert_emails) that the background dispatcher sends
-// after commit. Soft-only; hard refuse is unchanged. Called inside the same
+// after commit. Soft-only; what happens past 100% is the control level's call. Called inside the same
 // transaction as commitment updates. The crossing test is exact decimal
 // arithmetic (consumed*100 >= threshold*allocated), with no float tolerance.
 func (p *Procurement) maybeEmitBudgetThresholdAlerts(ctx context.Context, tx pgx.Tx, budgetID string) error {
@@ -85,7 +85,7 @@ func (p *Procurement) maybeEmitBudgetThresholdAlerts(ctx context.Context, tx pgx
 		}
 		title := fmt.Sprintf("Budget %s%% consumed: %s", thr.Round(0).String(), code)
 		body := fmt.Sprintf(
-			"Envelope %s (%s, dept %s) is at %s%% of allocated (%s of %s). Threshold %s%%. This is advisory — hard overspend blocks still apply at 100%%.",
+			"Envelope %s (%s, dept %s) is at %s%% of allocated (%s of %s). Threshold %s%%. This is advisory; past 100%% the department's control level applies (hard stop, warn or off).",
 			code, period, dept, consumedPct.StringFixed(1), fmt2(consumed), fmt2(allocated), thr.Round(0).String(),
 		)
 		severity := "warning"

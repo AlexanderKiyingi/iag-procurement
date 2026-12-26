@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"iag-procurement/backend/internal/middleware"
+	"iag-procurement/backend/internal/repo"
 )
 
 // getCapabilities tells the screens which switches are on, so they can hide
@@ -25,6 +26,8 @@ func (a *API) getCapabilities(c *gin.Context) {
 		"departmentsFromHR": depts,
 		// POST and DELETE /budgets answer 409: budgets are made in Finance.
 		"budgetsFromFinance": budgets,
+		// What an overspend does where Finance set no control level.
+		"budgetDefaultControl": repo.DefaultBudgetLevel(),
 	})
 }
 
