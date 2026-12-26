@@ -72,6 +72,9 @@ func TestServiceReceiptIsReversed(t *testing.T) {
 		t.Fatalf("who and why: %q %q %v", by, why, err)
 	}
 
+	if grns, err := p.ListGrns(ctx, 100, 0, g.ID); err != nil || len(grns) != 1 || grns[0].ReversedBy != "boss@x" || grns[0].ReversalReason != "Work not done" || grns[0].ReversedAt == "" {
+		t.Fatalf("list shows the reversal: %+v %v", grns, err)
+	}
 	var amount, stock, kind, po string
 	var hasLines bool
 	if err := p.pool.QueryRow(ctx, `
