@@ -170,6 +170,7 @@ func migrationFiles() []string {
 		"073_app_settings.sql",
 		"074_budget_controls.sql",
 		"075_doc_number_counters.sql",
+		"076_attachment_removals.sql",
 	}
 }
 
