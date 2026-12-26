@@ -288,6 +288,7 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.PATCH("/grns/:id", middleware.RequirePermission(rbac.ChangeGrn), a.patchGrn)
 			mut.DELETE("/grns/:id", middleware.RequirePermission(rbac.DeleteGrn), a.deleteGrn)
 			mut.POST("/grns/:id/accept", a.acceptGrnService)
+			mut.POST("/grns/:id/reverse", middleware.RequirePermission(rbac.ChangeGrn), a.reverseGrn)
 			a.supplierReturnWrites(mut)
 			mut.POST("/invoices", middleware.RequirePermission(rbac.AddInvoice), a.postInvoice)
 			mut.PATCH("/invoices/:id", middleware.RequirePermission(rbac.ChangeInvoice), a.patchInvoice)

@@ -46,3 +46,26 @@ func (a *API) acceptGrnService(c *gin.Context) {
 	a.InvalidateSeedCache(c.Request.Context())
 	c.Status(http.StatusNoContent)
 }
+
+// reverseGrn reverses a posted receipt of services (plan P3): the order and
+// budget go back, finance reverses the accrual, the receipt is kept as
+// Reversed. Body: {"reason": "..."} (required).
+func (a *API) reverseGrn(c *gin.Context) {
+	if a.procurement == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if err := bindJSONCoerced(c, &body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	g, err := a.procurement.ReverseServiceReceipt(c.Request.Context(), c.Param("id"), body.Reason, authActorEmail(c))
+	if mapProcurementErr(c, err) {
+		return
+	}
+	a.InvalidateSeedCache(c.Request.Context())
+	c.JSON(http.StatusOK, g)
+}
