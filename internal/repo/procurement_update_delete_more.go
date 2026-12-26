@@ -1191,7 +1191,20 @@ func (p *Procurement) UpdatePurchaseOrder(
 	// envelope back exactly what was booked (at the frozen rate, so before the
 	// row changes), then book afresh below. Nothing is received yet here.
 	moved := change.currency || change.budget
-	if moved && budgetCommitted {
+	// A draft reserves nothing: going back to Draft gives back the open
+	// commitment and the requisition's pre-commit it had converted.
+	toDraft := nextStatus == "draft" && curLower != "draft"
+	effReq := curReq
+	if s, ok := reqArg.(string); ok {
+		effReq = s
+	}
+	if toDraft && budgetCommitted {
+		if err := p.releasePOReservation(ctx, tx, id, poBudgetID, curReq, money(curTotal), money(spentRecognized)); err != nil {
+			return nil, err
+		}
+		budgetCommitted = false
+		detail += "; returned to draft, budget released"
+	} else if moved && budgetCommitted {
 		if err := p.releasePOEncumbrance(ctx, tx, id, poBudgetID, money(curTotal), money(spentRecognized)); err != nil {
 			return nil, err
 		}
@@ -1288,10 +1301,13 @@ func (p *Procurement) UpdatePurchaseOrder(
 	}
 	// Book the commitment afresh on the new currency or budget, or again when a
 	// rejected/released PO is resubmitted. A rejected or cancelled PO holds none.
-	live := nextStatus != "rejected" && nextStatus != "cancelled"
+	// A Draft holds nothing; the order reserves (consuming the requisition's
+	// pre-commit, under the hard ceiling) when it leaves Draft.
+	live := nextStatus != "rejected" && nextStatus != "cancelled" && nextStatus != "draft"
 	resubmitted := status != nil && nextStatus == "pending approval"
-	if live && !budgetCommitted && (moved || resubmitted) {
-		if err := p.applyPOEncumbrance(ctx, tx, id, newBudget, "", money(newTotal)); err != nil {
+	leavingDraft := curLower == "draft" && nextStatus != "draft"
+	if live && !budgetCommitted && (moved || resubmitted || leavingDraft) {
+		if err := p.applyPOEncumbrance(ctx, tx, id, newBudget, effReq, money(newTotal)); err != nil {
 			return nil, err
 		}
 		poBudgetID = "" // the sync below must not move it again

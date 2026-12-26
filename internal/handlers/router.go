@@ -341,6 +341,7 @@ func (a *API) Mount(r *gin.Engine) {
 			bp := sec.Group("")
 			bp.Use(middleware.RequirePermission(rbac.ManageBudgetPeriod))
 			bp.POST("/admin/budgets/close-period", a.closeBudgetPeriod)
+			bp.POST("/admin/budgets/release-draft-reservations", a.releaseDraftReservations)
 
 			if legacyAuth {
 				ap := sec.Group("")
