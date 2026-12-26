@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -134,6 +135,11 @@ func (p *Procurement) PutAppSetting(ctx context.Context, name string, value json
 	saved.Value = json.RawMessage(stored)
 	if err := tx.Commit(ctx); err != nil {
 		return cur, err
+	}
+	if name == LowStockSharedDeptSetting {
+		p.lsMu.Lock()
+		p.lsAt = time.Time{}
+		p.lsMu.Unlock()
 	}
 	return saved, nil
 }

@@ -25,6 +25,11 @@ type Procurement struct {
 	invoiceVariancePct float64
 	overReceiptPct     float64
 
+	// Cached lowstock.shared-department app setting (low_stock.go).
+	lsMu   sync.Mutex
+	lsDept string
+	lsAt   time.Time
+
 	// Phase 3 buying rules (controls.go).
 	ctlMu       sync.RWMutex
 	controls    Controls
