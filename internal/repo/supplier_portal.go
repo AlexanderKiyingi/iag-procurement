@@ -416,11 +416,15 @@ func (p *Procurement) SubmitDeliveryNote(ctx context.Context, vendorID, poID str
 		d := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 		ship = &d
 	}
+	dnNo, err := nextSeqNo(ctx, tx, deliveryNoteSeries, "DN")
+	if err != nil {
+		return nil, err
+	}
 	var id string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO delivery_notes (doc_no, vendor_id, po_id, supplier_ref, ship_date, carrier, tracking, notes, created_by)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id::text`,
-		newDocNo("DN"), strings.TrimSpace(vendorID), poID, strings.TrimSpace(in.SupplierRef), ship,
+		dnNo, strings.TrimSpace(vendorID), poID, strings.TrimSpace(in.SupplierRef), ship,
 		strings.TrimSpace(in.Carrier), strings.TrimSpace(in.Tracking), strings.TrimSpace(in.Notes), actor).Scan(&id); err != nil {
 		return nil, err
 	}

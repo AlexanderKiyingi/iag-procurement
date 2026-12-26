@@ -167,7 +167,10 @@ func migrationFiles() []string {
 		"069_lpo_documents.sql",
 		"070_units_of_measure.sql",
 		"071_base_unit_changes.sql",
-		"072_attachment_removals.sql",
+		"073_app_settings.sql",
+		"074_budget_controls.sql",
+		"075_doc_number_counters.sql",
+		"076_attachment_removals.sql",
 	}
 }
 

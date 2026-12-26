@@ -121,6 +121,7 @@ func TestApprovedPOChangesNeedReapproval(t *testing.T) {
 }
 
 func TestPOBudgetChangeMovesTheCommitment(t *testing.T) {
+	t.Setenv("PROCUREMENT_BUDGET_DEFAULT_CONTROL", "hard") // written for a hard stop
 	p, ctx := testProcurement(t)
 	f := p3PO(t, p, ctx, [2]float64{2, 100})
 	b2, err := p.CreateBudget(ctx, "BC-"+uuid.NewString(), "FYTEST", 10_000_000, f.dept, "t")
@@ -200,6 +201,7 @@ func TestReceivedPOKeepsSupplierCurrencyAndBudget(t *testing.T) {
 }
 
 func TestAutoApprovalThresholdIsInBaseCurrency(t *testing.T) {
+	t.Setenv("PROCUREMENT_BUDGET_DEFAULT_CONTROL", "hard") // written for a hard stop
 	p, ctx := testProcurement(t)
 	f := p3PO(t, p, ctx, [2]float64{1, 1})
 	p.SetApprovalThreshold(5000)

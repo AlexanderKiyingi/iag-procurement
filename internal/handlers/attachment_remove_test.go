@@ -18,7 +18,7 @@ import (
 	"iag-procurement/backend/internal/rbac"
 )
 
-// Soft removal of files (migration 072). Requires TEST_DATABASE_URL.
+// Soft removal of files (migration 076). Requires TEST_DATABASE_URL.
 func TestAttachmentSoftRemoval(t *testing.T) {
 	url := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
 	if url == "" {

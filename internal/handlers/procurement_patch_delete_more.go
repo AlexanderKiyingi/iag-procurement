@@ -111,6 +111,13 @@ func (a *API) patchBudget(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	if body.Dept != nil {
+		dept, ok := a.checkDepartment(c, *body.Dept)
+		if !ok {
+			return
+		}
+		body.Dept = &dept
+	}
 	row, err := a.procurement.UpdateBudget(c.Request.Context(), id, body.Code, body.Period, body.Allocated, body.Dept, authActorEmail(c))
 	if mapProcurementErr(c, err) {
 		return
@@ -120,6 +127,10 @@ func (a *API) patchBudget(c *gin.Context) {
 }
 
 func (a *API) deleteBudget(c *gin.Context) {
+	if a.cfg != nil && a.cfg.BudgetsFromFinance {
+		c.JSON(http.StatusConflict, gin.H{"error": budgetsFromFinanceMsg, "code": "budgets_from_finance"})
+		return
+	}
 	if a.procurement == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
 		return

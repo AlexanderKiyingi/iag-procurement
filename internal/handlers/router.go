@@ -1,12 +1,16 @@
 package handlers
 
 import (
+	"iag-procurement/backend/internal/hrdept"
+
 	"context"
 	"log"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainhttp"
+	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainstore"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -37,6 +41,7 @@ type API struct {
 	platformAuth *middleware.PlatformAuth
 	publisher    *events.Publisher
 	files        presignPutter
+	departments  *hrdept.Source
 }
 
 func NewAPI(d Deps) *API {
@@ -53,6 +58,7 @@ func NewAPI(d Deps) *API {
 		audit:        d.Audit,
 		platformAuth: d.PlatformAuth,
 		publisher:    d.Publisher,
+		departments:  d.HRDepartments,
 		// A typed nil would make the interface non-nil and defeat the guard
 		// in the handlers, so leave it unset when storage is unconfigured.
 		files: func() presignPutter {
@@ -106,6 +112,12 @@ func (a *API) Mount(r *gin.Engine) {
 		{
 			sec.GET("/auth/me", a.getMe)
 
+			// The app's own settings (request-email contacts, enabled tabs,
+			// company details, ...): read by anyone signed in, so a requester
+			// sees the same tabs; changed under mut below (migration 073).
+			sec.GET("/app-settings", a.listAppSettings)
+			sec.GET("/app-settings/:name", a.getAppSetting)
+
 			// Failures the frontend saw (failed saves, writes this deployment
 			// has nowhere to put) go to the audit log rather than the screen.
 			// Any signed-in caller; the actor comes from the token.
@@ -134,6 +146,9 @@ func (a *API) Mount(r *gin.Engine) {
 				// resolve (finance owns stock items).
 				data.GET("/items/unlinked", a.listUnlinkedItems)
 				data.GET("/budgets", a.listBudgets)
+				// Finance's control levels and every overspend they let through.
+				data.GET("/budgets/controls", a.listBudgetControls)
+				data.GET("/budgets/overruns", a.listBudgetOverruns)
 				data.GET("/fx-rates", a.listFXRates)
 				data.GET("/requisitions", a.listRequisitions)
 				data.GET("/requisitions/approval-tiers", a.listApprovalTiers)
@@ -145,10 +160,19 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/requisitions/approval-chains", a.listApprovalChains)
 				data.GET("/requisitions/approval-chains/:chain", a.getApprovalChain)
 				data.GET("/approval-chains/:chain", a.getApprovalChain)
-				data.GET("/admin/approval-chains", a.listDeskMatrix)
+				if a.procurement == nil || a.procurement.ChainStore() == nil {
+					data.GET("/admin/approval-chains", a.listDeskMatrix)
+				}
 				data.GET("/requisitions/:id/desk", a.getRequisitionDeskProgress)
 				// The queue: what is waiting on the caller's own desks.
 				data.GET("/approvals/desk", a.approvalDesk)
+				// Requisitions and orders waiting on a plain (non-desk)
+				// approval that the caller may sign next.
+				data.GET("/approvals/direct", a.directApprovals)
+				// Switches the screens need, and HR's departments for the
+				// department picker (HR owns departments).
+				data.GET("/capabilities", a.getCapabilities)
+				data.GET("/departments", a.listDepartments)
 				data.GET("/rfqs", a.listRfqs)
 				data.GET("/rfqs/:id", a.getRfq)
 				data.GET("/rfqs/:id/quotes", a.listRfqQuotes)
@@ -210,11 +234,26 @@ func (a *API) Mount(r *gin.Engine) {
 			// The desk matrix itself is configuration, not code: who holds each
 			// desk, the order, and the amount bands are edited here and take
 			// effect immediately — no redeploy.
-			mut.PUT("/admin/approval-chains/:chain", middleware.RequirePermission(rbac.ManageApprovalChains), a.putDeskChain)
-			mut.DELETE("/admin/approval-chains/:chain", middleware.RequirePermission(rbac.ManageApprovalChains), a.deleteDeskChain)
-			mut.POST("/admin/approval-chains/reload", middleware.RequirePermission(rbac.ManageApprovalChains), a.reloadDeskChains)
+			if st := a.chainStore(); st != nil {
+				// APPROVAL_CHAINS_FROM_DB: the shared admin API every service
+				// serves to the iag-admin Approval chains screen — versions,
+				// history, draft then confirm. It replaces the routes below.
+				admin := mut.Group("", middleware.RequirePermission(rbac.ManageApprovalChains))
+				(&chainhttp.Handlers{
+					Store:   st,
+					ActorID: authActorEmail,
+					MayConfirmMoney: func(c *gin.Context) bool {
+						return middleware.HasPerm(c, rbac.ConfirmMoneyApprovalChains)
+					},
+				}).MountAdmin(admin)
+			} else {
+				mut.PUT("/admin/approval-chains/:chain", middleware.RequirePermission(rbac.ManageApprovalChains), a.putDeskChain)
+				mut.DELETE("/admin/approval-chains/:chain", middleware.RequirePermission(rbac.ManageApprovalChains), a.deleteDeskChain)
+				mut.POST("/admin/approval-chains/reload", middleware.RequirePermission(rbac.ManageApprovalChains), a.reloadDeskChains)
+			}
 			mut.PUT("/admin/approval-tiers/:kind", middleware.RequirePermission(rbac.ManageApprovalChains), a.putApprovalTiers)
 			mut.POST("/admin/vendors/republish", middleware.RequirePermission(rbac.ChangeVendor), a.republishVendors)
+			mut.PUT("/app-settings/:name", middleware.RequireAnyPermission(rbac.ManageApprovalChains, rbac.ManageSupplierSettings, rbac.ChangeBudget), a.putAppSetting)
 			mut.POST("/purchase-orders", middleware.RequirePermission(rbac.AddPurchaseOrder), a.postPurchaseOrder)
 			mut.PATCH("/purchase-orders/:id", middleware.RequirePermission(rbac.ChangePurchaseOrder), a.patchPurchaseOrder)
 			mut.PUT("/purchase-orders/:id/contract", middleware.RequirePermission(rbac.ChangePurchaseOrder), a.putPOContract)
@@ -300,10 +339,14 @@ func (a *API) Mount(r *gin.Engine) {
 			al := sec.Group("")
 			al.Use(middleware.RequirePermission(rbac.ViewAPIAudit))
 			al.GET("/admin/audit-logs", a.listAPIAuditLogs)
+			// Every setting, for IAG Admin's Procurement page. Same guard as
+			// the audit log: this service has no separate admin-read permission.
+			al.GET("/admin/settings", gin.WrapF(SettingsRegistry(a.cfg).Handler()))
 
 			bp := sec.Group("")
 			bp.Use(middleware.RequirePermission(rbac.ManageBudgetPeriod))
 			bp.POST("/admin/budgets/close-period", a.closeBudgetPeriod)
+			bp.POST("/admin/budgets/release-draft-reservations", a.releaseDraftReservations)
 
 			if legacyAuth {
 				ap := sec.Group("")
@@ -652,4 +695,12 @@ func (a *API) listUnlinkedItems(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": rows})
+}
+
+// chainStore is procurement's chainstore when APPROVAL_CHAINS_FROM_DB is on.
+func (a *API) chainStore() *chainstore.Store {
+	if a.procurement == nil {
+		return nil
+	}
+	return a.procurement.ChainStore()
 }

@@ -16,3 +16,8 @@ var ErrForbidden = errors.New("forbidden")
 // ErrConflict marks a state-precondition failure (e.g. approving an invoice
 // whose three-way match has not cleared). Maps to HTTP 409.
 var ErrConflict = errors.New("conflict")
+
+// ErrUnprocessable marks a well-formed request whose values are refused by a
+// business rule (e.g. a budget set below what is already committed). Maps to
+// HTTP 422.
+var ErrUnprocessable = errors.New("unprocessable")

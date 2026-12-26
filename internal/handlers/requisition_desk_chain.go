@@ -122,6 +122,12 @@ func (a *API) chainsWithSkippable(c *gin.Context) ([]chainWithSkippable, error) 
 	meta := eng.Registry().Meta()
 	out := make([]chainWithSkippable, 0, len(meta))
 	for _, m := range meta {
+		// With chainstore on the registry also holds each version under a
+		// pinned key ("requisition@2") for requests opened on it. Lists show
+		// the active chains only; getApprovalChain answers a pinned key.
+		if strings.Contains(m.Key, "@") {
+			continue
+		}
 		s := skippable[m.Key]
 		if s == nil {
 			s = []string{}
@@ -147,7 +153,35 @@ func (a *API) getApprovalChain(c *gin.Context) {
 			return
 		}
 	}
+	if ch, ok := a.pinnedChain(c, key); ok {
+		c.JSON(http.StatusOK, ch)
+		return
+	}
 	c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+}
+
+// pinnedChain describes one stored version ("requisition@2"), so a request
+// opened on an older version can still draw its own tracker.
+func (a *API) pinnedChain(c *gin.Context, key string) (chainWithSkippable, bool) {
+	st := a.procurement.ChainStore()
+	if st == nil || !strings.Contains(key, "@") {
+		return chainWithSkippable{}, false
+	}
+	eng, err := a.procurement.DeskEngine(c.Request.Context())
+	if err != nil {
+		return chainWithSkippable{}, false
+	}
+	for _, m := range eng.Registry().Meta() {
+		if m.Key != key {
+			continue
+		}
+		skip, err := st.Skippable(c.Request.Context(), key)
+		if err != nil {
+			return chainWithSkippable{}, false
+		}
+		return chainWithSkippable{ChainMeta: m, Skippable: skip}, true
+	}
+	return chainWithSkippable{}, false
 }
 
 // listDeskMatrix returns the editable matrix rows — who holds each desk, in

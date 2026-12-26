@@ -177,6 +177,25 @@ func (p *Procurement) DeleteItem(ctx context.Context, id string, auditUser strin
 	return tx.Commit(ctx)
 }
 
+// ErrBudgetFromFinance is the refusal for any change to a Finance envelope.
+var ErrBudgetFromFinance error = conflictMsg("This budget comes from Finance; change it there.")
+
+// conflictMsg is an ErrConflict whose text is shown to the user as written.
+type conflictMsg string
+
+func (e conflictMsg) Error() string        { return string(e) }
+func (e conflictMsg) Is(target error) bool { return target == ErrConflict }
+
+// isFinanceBudgetCode reports whether code is a Finance-mirrored envelope.
+func isFinanceBudgetCode(code string) bool { return strings.HasPrefix(code, "FIN:") }
+
+// UpdateBudget changes a local envelope. Finance envelopes (code FIN:...) are
+// read-only for every field the service stores (code, period, dept, allocated);
+// a request that would change one is refused with ErrBudgetFromFinance, and a
+// request that repeats the stored values is a no-op. A local envelope cannot be
+// set below what is already reserved or spent (ErrUnprocessable). The audit row
+// lists every changed field old -> new, and the commitment snapshot is emitted
+// so Finance's copy and the threshold alerts follow the edit.
 func (p *Procurement) UpdateBudget(ctx context.Context, id string, code, period *string, allocated *float64, dept *string, auditUser string) (*models.Budget, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -192,41 +211,73 @@ func (p *Procurement) UpdateBudget(ctx context.Context, id string, code, period 
 	}
 	defer tx.Rollback(ctx)
 
-	// Update budget; if allocated changes, recompute remaining from the existing
-	// three-stage balances. remaining = allocated - pre_committed - committed - spent
-	var allocArg *decimal.Decimal // exact decimal, not a float64 parameter
-	if allocated != nil {
-		d := money(*allocated)
-		allocArg = &d
+	var old models.Budget
+	var oldAlloc, pre, comm, spent decimal.Decimal
+	err = tx.QueryRow(ctx, `
+		SELECT code, period, COALESCE(dept,''), allocated, pre_committed, committed, spent
+		FROM budgets WHERE id = $1 FOR UPDATE`, id,
+	).Scan(&old.Code, &old.Period, &old.Dept, &oldAlloc, &pre, &comm, &spent)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
 	}
-	ct, err := tx.Exec(ctx, `
-		UPDATE budgets b SET
-			code = COALESCE($2, code),
-			period = COALESCE($3, period),
-			allocated = COALESCE($4, allocated),
-			dept = COALESCE($5, dept),
-			remaining = (COALESCE($4, allocated) - pre_committed - committed - spent)
-		WHERE id = $1`,
-		id, code, period, allocArg, dept,
-	)
 	if err != nil {
 		return nil, err
 	}
-	if ct.RowsAffected() == 0 {
-		return nil, ErrNotFound
+
+	var changes []string
+	if code != nil && strings.TrimSpace(*code) != old.Code {
+		changes = append(changes, fmt.Sprintf("code %s -> %s", old.Code, strings.TrimSpace(*code)))
 	}
-	if auditUser == "" {
-		auditUser = "unknown"
+	if period != nil && *period != old.Period {
+		changes = append(changes, fmt.Sprintf("period %s -> %s", old.Period, *period))
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO audit_entries (username, action, target, detail) VALUES ($1,$2,$3,$4)`,
-		auditUser, "update", id, "budget updated",
-	); err != nil {
-		return nil, err
+	if dept != nil && *dept != old.Dept {
+		changes = append(changes, fmt.Sprintf("dept %s -> %s", old.Dept, *dept))
+	}
+	var allocArg *decimal.Decimal // exact decimal, not a float64 parameter
+	if allocated != nil {
+		d := money(*allocated)
+		if !d.Equal(oldAlloc) {
+			changes = append(changes, fmt.Sprintf("allocated %s -> %s", oldAlloc.StringFixed(2), d.StringFixed(2)))
+			allocArg = &d
+			if d.LessThan(pre.Add(comm).Add(spent)) {
+				return nil, fmt.Errorf("%w: allocated %s is below what is already reserved or spent (%s)",
+					ErrUnprocessable, d.StringFixed(2), pre.Add(comm).Add(spent).StringFixed(2))
+			}
+		}
+	}
+	if isFinanceBudgetCode(old.Code) && len(changes) > 0 {
+		return nil, ErrBudgetFromFinance
+	}
+	if len(changes) > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE budgets b SET
+				code = COALESCE($2, code),
+				period = COALESCE($3, period),
+				allocated = COALESCE($4, allocated),
+				dept = COALESCE($5, dept),
+				remaining = (COALESCE($4, allocated) - pre_committed - committed - spent)
+			WHERE id = $1`,
+			id, code, period, allocArg, dept,
+		); err != nil {
+			return nil, err
+		}
+		if auditUser == "" {
+			auditUser = "unknown"
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO audit_entries (username, action, target, detail) VALUES ($1,$2,$3,$4)`,
+			auditUser, "update", id, "budget updated: "+strings.Join(changes, "; "),
+		); err != nil {
+			return nil, err
+		}
+		if err := p.enqueueBudgetCommitmentSnapshot(ctx, tx, id); err != nil {
+			return nil, err
+		}
 	}
 
 	var out models.Budget
 	if err := tx.QueryRow(ctx, `
-		SELECT id, code, period, allocated, pre_committed, committed, spent, remaining, dept FROM budgets WHERE id = $1`, id,
+		SELECT id, code, period, allocated, pre_committed, committed, spent, remaining, COALESCE(dept,'') FROM budgets WHERE id = $1`, id,
 	).Scan(&out.ID, &out.Code, &out.Period, &out.Allocated, &out.PreCommitted, &out.Committed, &out.Spent, &out.Remaining, &out.Dept); err != nil {
 		return nil, err
 	}
@@ -247,18 +298,23 @@ func (p *Procurement) DeleteBudget(ctx context.Context, id string, auditUser str
 	}
 	defer tx.Rollback(ctx)
 
-	ct, err := tx.Exec(ctx, `DELETE FROM budgets WHERE id = $1`, id)
-	if err != nil {
+	var code string
+	if err := tx.QueryRow(ctx, `SELECT code FROM budgets WHERE id = $1 FOR UPDATE`, id).Scan(&code); errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
 		return err
 	}
-	if ct.RowsAffected() == 0 {
-		return ErrNotFound
+	if isFinanceBudgetCode(code) {
+		return ErrBudgetFromFinance
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM budgets WHERE id = $1`, id); err != nil {
+		return err
 	}
 	if auditUser == "" {
 		auditUser = "unknown"
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO audit_entries (username, action, target, detail) VALUES ($1,$2,$3,$4)`,
-		auditUser, "delete", id, "budget deleted",
+		auditUser, "delete", id, "budget deleted: "+code,
 	); err != nil {
 		return err
 	}
@@ -1135,7 +1191,20 @@ func (p *Procurement) UpdatePurchaseOrder(
 	// envelope back exactly what was booked (at the frozen rate, so before the
 	// row changes), then book afresh below. Nothing is received yet here.
 	moved := change.currency || change.budget
-	if moved && budgetCommitted {
+	// A draft reserves nothing: going back to Draft gives back the open
+	// commitment and the requisition's pre-commit it had converted.
+	toDraft := nextStatus == "draft" && curLower != "draft"
+	effReq := curReq
+	if s, ok := reqArg.(string); ok {
+		effReq = s
+	}
+	if toDraft && budgetCommitted {
+		if err := p.releasePOReservation(ctx, tx, id, poBudgetID, curReq, money(curTotal), money(spentRecognized)); err != nil {
+			return nil, err
+		}
+		budgetCommitted = false
+		detail += "; returned to draft, budget released"
+	} else if moved && budgetCommitted {
 		if err := p.releasePOEncumbrance(ctx, tx, id, poBudgetID, money(curTotal), money(spentRecognized)); err != nil {
 			return nil, err
 		}
@@ -1232,10 +1301,13 @@ func (p *Procurement) UpdatePurchaseOrder(
 	}
 	// Book the commitment afresh on the new currency or budget, or again when a
 	// rejected/released PO is resubmitted. A rejected or cancelled PO holds none.
-	live := nextStatus != "rejected" && nextStatus != "cancelled"
+	// A Draft holds nothing; the order reserves (consuming the requisition's
+	// pre-commit, under the hard ceiling) when it leaves Draft.
+	live := nextStatus != "rejected" && nextStatus != "cancelled" && nextStatus != "draft"
 	resubmitted := status != nil && nextStatus == "pending approval"
-	if live && !budgetCommitted && (moved || resubmitted) {
-		if err := p.applyPOEncumbrance(ctx, tx, id, newBudget, "", money(newTotal)); err != nil {
+	leavingDraft := curLower == "draft" && nextStatus != "draft"
+	if live && !budgetCommitted && (moved || resubmitted || leavingDraft) {
+		if err := p.applyPOEncumbrance(ctx, tx, id, newBudget, effReq, money(newTotal)); err != nil {
 			return nil, err
 		}
 		poBudgetID = "" // the sync below must not move it again
@@ -1270,6 +1342,7 @@ func (p *Procurement) UpdatePurchaseOrder(
 			if err != nil {
 				return nil, err
 			}
+			var increase *budgetDecision
 			if delta.IsPositive() {
 				var bal envelopeBalances
 				if err := tx.QueryRow(ctx, `SELECT allocated, pre_committed, committed, spent FROM budgets WHERE id = $1 FOR UPDATE`, poBudgetID).
@@ -1277,8 +1350,15 @@ func (p *Procurement) UpdatePurchaseOrder(
 					if err != pgx.ErrNoRows {
 						return nil, err
 					}
-				} else if delta.GreaterThan(bal.available()) {
-					return nil, fmt.Errorf("%w: purchase order increase of %s (base) would exceed budget %s", ErrInvalidArgument, fmt2(delta), poBudgetID)
+				} else {
+					dec, err := p.checkBudget(ctx, tx, poBudgetID, bal, delta)
+					if err != nil {
+						return nil, err
+					}
+					if dec.refuse {
+						return nil, fmt.Errorf("%w: purchase order increase of %s (base) would exceed budget %s%s", ErrInvalidArgument, fmt2(delta), poBudgetID, dec.refusalNote())
+					}
+					increase = &dec
 				}
 			}
 			if _, err := tx.Exec(ctx, `
@@ -1287,6 +1367,11 @@ func (p *Procurement) UpdatePurchaseOrder(
 				    remaining = allocated - pre_committed - GREATEST(committed + $2, 0) - spent
 				WHERE id = $1`, poBudgetID, delta); err != nil {
 				return nil, err
+			}
+			if increase != nil {
+				if err := p.recordOverrun(ctx, tx, "purchase_order", id, docLabelFor(ctx, tx, "purchase_orders", id, "An order"), poBudgetID, delta, *increase); err != nil {
+					return nil, err
+				}
 			}
 			if err := p.enqueueBudgetCommitmentSnapshot(ctx, tx, poBudgetID); err != nil {
 				return nil, err
@@ -1663,6 +1748,21 @@ func (p *Procurement) DeleteGrn(ctx context.Context, id string, auditUser string
 			return ErrNotFound
 		}
 		return err
+	}
+	// An invoice matched to the receipt, or a supplier return raised from it,
+	// keeps it (both links are ON DELETE RESTRICT). Say so instead of letting
+	// the delete fail as a 500.
+	var invoices, returns int
+	if err := tx.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM invoices WHERE grn_id = $1),
+		       (SELECT count(*) FROM supplier_returns WHERE grn_id = $1)`, id).Scan(&invoices, &returns); err != nil {
+		return err
+	}
+	if invoices > 0 {
+		return fmt.Errorf("%w: this receipt is matched to %d invoice(s); it cannot be deleted", ErrConflict, invoices)
+	}
+	if returns > 0 {
+		return fmt.Errorf("%w: %d supplier return(s) were raised from this receipt; it cannot be deleted", ErrConflict, returns)
 	}
 	// Pass a non-Posted status so recognize() takes the reversal branch.
 	if err := p.recognizePOSpendOnReceipt(ctx, tx, &models.Grn{ID: id, PoID: poOut, Status: "Deleted"}); err != nil {

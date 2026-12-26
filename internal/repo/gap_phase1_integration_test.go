@@ -133,6 +133,7 @@ func TestImportsLandPendingWithUpstreamApproval(t *testing.T) {
 }
 
 func TestPOGateCountsOtherDocumentsPreCommits(t *testing.T) {
+	t.Setenv("PROCUREMENT_BUDGET_DEFAULT_CONTROL", "hard") // written for a hard stop
 	p, ctx := testProcurement(t)
 	p.SetApprovalThreshold(1_000_000_000)
 	dept := uniqueDept()

@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"iag-procurement/backend/internal/hrdept"
+
 	"github.com/alvor-technologies/iag-platform-go/objectstore"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -33,4 +35,6 @@ type Deps struct {
 	// Files is nil when object storage is unconfigured; the attachment
 	// endpoints answer 503 rather than the service refusing to start.
 	Files *objectstore.S3Store
+	// HRDepartments is nil when UPSTREAM_ERP is unset.
+	HRDepartments *hrdept.Source
 }

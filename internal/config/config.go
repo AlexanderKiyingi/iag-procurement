@@ -37,6 +37,12 @@ type Config struct {
 	AuthTokenURL              string
 	ServiceClientID           string
 	ServiceClientSecret       string
+	// UpstreamFinance is Finance's base URL (UPSTREAM_FINANCE or FINANCE_URL, no
+	// /v1). Procurement reads the unit list from it with the service token.
+	// Unset = built-in unit list only.
+	UpstreamFinance string
+	// UnitsRefresh is how often that list is re-read (UNITS_REFRESH_INTERVAL, default 15m).
+	UnitsRefresh time.Duration
 
 	SignalRedisChannel string
 
@@ -64,6 +70,17 @@ type Config struct {
 	// (PROCUREMENT_INVOICES_IN_FINANCE=true). Reads, edits of existing
 	// invoices and supplier-portal submissions are unchanged. Off by default.
 	InvoicesInFinance bool
+
+	// BudgetsFromFinance: budgets are made in Finance; POST and DELETE /budgets
+	// are refused (PROCUREMENT_BUDGETS_FROM_FINANCE).
+	BudgetsFromFinance bool
+	// UpstreamERP is HR's base URL (UPSTREAM_ERP or ERP_URL). Set, the
+	// department picker and the department check read HR's departments.
+	UpstreamERP string
+	// DepartmentsFromHR refuses a budget or requisition department that is not
+	// in HR's list (PROCUREMENT_DEPARTMENTS_FROM_HR=true). Off by default:
+	// match the existing department names to HR's first.
+	DepartmentsFromHR bool
 	// UOMStrict refuses a line unit that does not convert to the item's base
 	// unit (UOM_STRICT=true). Off, it is accepted at factor 1 and logged.
 	UOMStrict bool
@@ -136,6 +153,10 @@ type Config struct {
 	// ("lapse" releases open encumbrances, "carry" retains them).
 	PeriodCloseEnabled bool
 	PeriodClosePolicy  string
+	// ApprovalChainsFromDB moves the requisition desk chains onto platform-go's
+	// chainstore: versions, a change log, draft then confirm, desks held by
+	// group, and the shared admin API. Off by default. APPROVAL_CHAINS_FROM_DB.
+	ApprovalChainsFromDB bool
 	// S3-compatible object storage for procurement attachments (supplier
 	// invoices, delivery notes). Unset means uploads are unavailable rather
 	// than silently written somewhere ephemeral.
@@ -204,6 +225,8 @@ func Load() (*Config, error) {
 		AuthTokenURL:              strings.TrimSpace(os.Getenv("AUTH_TOKEN_URL")),
 		ServiceClientID:           strings.TrimSpace(getenv("SERVICE_CLIENT_ID", "iag-procurement")),
 		ServiceClientSecret:       os.Getenv("SERVICE_CLIENT_SECRET"),
+		UpstreamFinance:           strings.TrimSpace(getenv("UPSTREAM_FINANCE", os.Getenv("FINANCE_URL"))),
+		UnitsRefresh:              durationEnv("UNITS_REFRESH_INTERVAL", 15*time.Minute),
 
 		SignalRedisChannel: getenv("SIGNAL_REDIS_CHANNEL", "procurement:signals"),
 
@@ -220,6 +243,9 @@ func Load() (*Config, error) {
 		LowStockDept:          strings.TrimSpace(os.Getenv("PROCUREMENT_LOW_STOCK_DEPT")),
 		FollowItems:           strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_FOLLOW_ITEMS")), "true"),
 		InvoicesInFinance:     strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_INVOICES_IN_FINANCE")), "true"),
+		BudgetsFromFinance:    strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_BUDGETS_FROM_FINANCE")), "true"),
+		UpstreamERP:           strings.TrimSpace(getenv("UPSTREAM_ERP", os.Getenv("ERP_URL"))),
+		DepartmentsFromHR:     strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_DEPARTMENTS_FROM_HR")), "true"),
 		UOMStrict:             strings.EqualFold(strings.TrimSpace(os.Getenv("UOM_STRICT")), "true"),
 		KafkaFleetTopic:       getenv("KAFKA_FLEET_TOPIC", "iag.fleet"),
 		KafkaFinanceTopic:     getenv("KAFKA_FINANCE_TOPIC", "iag.finance"),
@@ -247,9 +273,10 @@ func Load() (*Config, error) {
 		InvoiceVariancePct: parseFloat(os.Getenv("INVOICE_VARIANCE_TOLERANCE_PCT"), 2.0),
 		OverReceiptPct:     parseFloat(os.Getenv("OVER_RECEIPT_TOLERANCE_PCT"), 0),
 
-		PeriodCloseEnabled: strings.EqualFold(os.Getenv("PROCUREMENT_PERIOD_CLOSE_ENABLED"), "true"),
-		PeriodClosePolicy:  strings.ToLower(getenv("PROCUREMENT_PERIOD_CLOSE_POLICY", "lapse")),
-		S3Endpoint:         getenv("S3_ENDPOINT", ""),
+		PeriodCloseEnabled:   strings.EqualFold(os.Getenv("PROCUREMENT_PERIOD_CLOSE_ENABLED"), "true"),
+		ApprovalChainsFromDB: strings.EqualFold(os.Getenv("APPROVAL_CHAINS_FROM_DB"), "true"),
+		PeriodClosePolicy:    strings.ToLower(getenv("PROCUREMENT_PERIOD_CLOSE_POLICY", "lapse")),
+		S3Endpoint:           getenv("S3_ENDPOINT", ""),
 		// "auto" matches Cloudflare R2 and the rest of the platform.
 		S3Region:          getenv("S3_REGION", "auto"),
 		S3Bucket:          getenv("S3_BUCKET", ""),
@@ -369,4 +396,12 @@ func parseSince(raw string) (time.Time, error) {
 		return t, nil
 	}
 	return time.Time{}, fmt.Errorf("PROCUREMENT_FLEET_FUEL_SINCE=%q: use RFC 3339 (2026-12-20T09:00:00Z) or YYYY-MM-DD", raw)
+}
+
+// durationEnv reads a Go duration ("15m"); unset, invalid or non-positive gives def.
+func durationEnv(key string, def time.Duration) time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv(key))); err == nil && d > 0 {
+		return d
+	}
+	return def
 }

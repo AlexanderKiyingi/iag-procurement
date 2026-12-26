@@ -57,6 +57,7 @@ func envelopeStages(t *testing.T, pool *pgxpool.Pool, id string) (pre, committed
 // 0.1+0.1+0.1 is 0.30000000000000004), and a further 0.01 is refused: the gate
 // is exact, with no epsilon either way.
 func TestBudgetLedgerIsExactDecimal(t *testing.T) {
+	t.Setenv("PROCUREMENT_BUDGET_DEFAULT_CONTROL", "hard") // written for a hard stop
 	pool, p := budgetControlPool(t)
 	t.Setenv("BUDGET_ALERT_THRESHOLDS", "")
 

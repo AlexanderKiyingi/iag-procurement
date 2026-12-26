@@ -2,14 +2,13 @@ package repo
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/alvor-technologies/iag-platform-go/approvalchain"
+	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainstore"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -26,6 +25,11 @@ type Procurement struct {
 	invoiceVariancePct float64
 	overReceiptPct     float64
 
+	// Cached lowstock.shared-department app setting (low_stock.go).
+	lsMu   sync.Mutex
+	lsDept string
+	lsAt   time.Time
+
 	// Phase 3 buying rules (controls.go).
 	ctlMu       sync.RWMutex
 	controls    Controls
@@ -35,6 +39,9 @@ type Procurement struct {
 	// matrix is deployment configuration, not per-request data.
 	deskMu     sync.RWMutex
 	deskEngine *approvalchain.Engine
+	// chainStore replaces the matrix when APPROVAL_CHAINS_FROM_DB is on
+	// (see desk_chain_store.go).
+	chainStore *chainstore.Store
 }
 
 // SetOutbox wires the transactional outbox so requisition approval/rejection
@@ -80,23 +87,6 @@ const DefaultInvoiceVariancePct = 2.0
 // differ from its PO total and still be approved with no variance resolution
 // recorded (see config.InvoiceVariancePct).
 func (p *Procurement) SetInvoiceVarianceTolerance(pct float64) { p.invoiceVariancePct = pct }
-
-// newDocNo builds the human-facing number for a document: the number a person
-// quotes in an email or writes on a delivery note.
-//
-// It used to be the primary key, which is why it was called newProcurementID.
-// Migration 027 retyped every id column to UUID and every insert that carried
-// one of these started failing with "invalid input syntax for type uuid" —
-// migration 031 moved the number to its own doc_no column and left the key to
-// the column's own DEFAULT gen_random_uuid().
-//
-// Requisition and PO numbers carry their year: build those with newDocNoFor,
-// never with a year written into the prefix.
-func newDocNo(prefix string) string {
-	var b [4]byte
-	_, _ = rand.Read(b[:])
-	return fmt.Sprintf("%s-%s", prefix, hex.EncodeToString(b[:]))
-}
 
 // CreateRequisition inserts a requisition and an audit trail row.
 func (p *Procurement) CreateRequisition(ctx context.Context, title, dept, requester, priority, status string, neededBy *time.Time, total float64, currency, budgetID, notes, auditUser string, assignment ...RequisitionAssignment) (*models.Requisition, error) {

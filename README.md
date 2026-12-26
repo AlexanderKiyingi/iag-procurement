@@ -67,7 +67,7 @@ An order line with no `itemId` is a service: it needs a `description`, and may c
 - `GET /reports/spend?from=YYYY-MM-DD&to=YYYY-MM-DD` (default: this year to date): spend by category, supplier, department and month; orders off contract and without a requisition; tender savings; cycle and approval waiting times. Spend is order value, so an invoice is not counted on top of its order.
 - `GET /reports/supplier-scores`: the last twelve months per supplier from delivery, quality, invoices and quote response. Under three deliveries gives no score. A low score is a warning only.
 
-### Removing a file from a record (migration 072)
+### Removing a file from a record (migration 076)
 
 Files hang off records through the shared `public.attachments` table (not altered). Removal is soft and matches Finance: `POST /attachments/:id/remove` with `{"reason"}` (required, 400 without). `DELETE /attachments/:id` does the same and takes the reason from the JSON body or `?reason=`; it never deletes the row or the stored object. Who, when and why go in `attachment_removals` and an `attachment-removed` row in `audit_entries` (target = the record's reference), written in one transaction.
 

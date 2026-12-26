@@ -154,6 +154,7 @@ func main() {
 
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	defer workerCancel()
+	startUnitsRefresher(workerCtx, cfg)
 
 	procurementRepo := repo.NewProcurement(pool)
 	procurementRepo.SetApprovalThreshold(cfg.ApprovalThreshold)
@@ -183,6 +184,14 @@ func main() {
 			}
 		}
 	}()
+	if cfg.ApprovalChainsFromDB {
+		// A chainstore that cannot start would leave approvals on a matrix
+		// nobody is editing any more; refuse to start instead.
+		if err := procurementRepo.UseChainStore(context.Background()); err != nil {
+			log.Fatalf("approval chains: %v", err)
+		}
+		log.Printf("approval chains: stored chains on (APPROVAL_CHAINS_FROM_DB)")
+	}
 
 	// Daily budget period-close job: closes budgets whose period_end has passed,
 	// applying the configured policy (lapse / carry). Runs once shortly after
@@ -394,19 +403,20 @@ func main() {
 	}
 
 	api := handlers.NewAPI(handlers.Deps{
-		Pool:         pool,
-		Seed:         repo.NewSeed(pool),
-		Procurement:  procurementRepo,
-		Cache:        rdb,
-		Config:       cfg,
-		Notify:       notifySvc,
-		Bus:          bus,
-		IAM:          iamSvc,
-		RBAC:         rbacStore,
-		Audit:        auditStore,
-		PlatformAuth: platformAuth,
-		Publisher:    publisher,
-		Files:        files,
+		Pool:          pool,
+		Seed:          repo.NewSeed(pool),
+		Procurement:   procurementRepo,
+		Cache:         rdb,
+		Config:        cfg,
+		Notify:        notifySvc,
+		Bus:           bus,
+		IAM:           iamSvc,
+		RBAC:          rbacStore,
+		Audit:         auditStore,
+		PlatformAuth:  platformAuth,
+		Publisher:     publisher,
+		Files:         files,
+		HRDepartments: newHRDepartments(cfg),
 	})
 	api.Mount(r)
 

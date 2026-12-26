@@ -498,7 +498,7 @@ func (p *Procurement) CreateInvoice(ctx context.Context, vendorID string, poID *
 	// doc_no here. A caller that supplies none gets a generated number rather
 	// than a NULL: an AP document with no number on it is not much use, and the
 	// id is a uuid nobody would quote.
-	var invNo interface{} = newDocNo("INV")
+	var invNo interface{}
 	if invoiceNo != nil && strings.TrimSpace(*invoiceNo) != "" {
 		invNo = strings.TrimSpace(*invoiceNo)
 	}
@@ -508,6 +508,14 @@ func (p *Procurement) CreateInvoice(ctx context.Context, vendorID string, poID *
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+
+	if invNo == nil {
+		next, err := nextSeqNo(ctx, tx, invoiceNoSeries, "INV")
+		if err != nil {
+			return nil, err
+		}
+		invNo = next
+	}
 
 	if strings.TrimSpace(currency) == "" && poID != nil {
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(currency, '') FROM purchase_orders WHERE id::text = $1`, strings.TrimSpace(*poID)).

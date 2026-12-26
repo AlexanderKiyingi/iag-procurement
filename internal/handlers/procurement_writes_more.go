@@ -91,7 +91,13 @@ type postBudgetBody struct {
 	Dept      string  `json:"dept"`
 }
 
+const budgetsFromFinanceMsg = "Budgets are made in Finance; they appear here once approved."
+
 func (a *API) postBudget(c *gin.Context) {
+	if a.cfg != nil && a.cfg.BudgetsFromFinance {
+		c.JSON(http.StatusConflict, gin.H{"error": budgetsFromFinanceMsg, "code": "budgets_from_finance"})
+		return
+	}
 	if a.procurement == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
 		return
@@ -101,6 +107,11 @@ func (a *API) postBudget(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	dept, ok := a.checkDepartment(c, body.Dept)
+	if !ok {
+		return
+	}
+	body.Dept = dept
 	row, err := a.procurement.CreateBudget(c.Request.Context(),
 		strings.TrimSpace(body.Code), strings.TrimSpace(body.Period), body.Allocated, strings.TrimSpace(body.Dept),
 		authActorEmail(c))

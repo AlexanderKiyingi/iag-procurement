@@ -172,6 +172,7 @@ func TestFleetFuelBackfillApprovedHoldsThenLiveFillSettles(t *testing.T) {
 }
 
 func TestFleetFuelBackfillApprovedOverBudgetWaits(t *testing.T) {
+	t.Setenv("PROCUREMENT_BUDGET_DEFAULT_CONTROL", "hard") // written for a hard stop
 	ctx, pool, p, c := fleetFuelHarness(t)
 	fleetEnvelopeFor(t, ctx, p, time.Now().UTC().Format("2006-01"), 1_000)
 	ref := "FREQ-" + uuid.NewString()

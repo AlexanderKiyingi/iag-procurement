@@ -153,6 +153,10 @@ func mapProcurementErr(c *gin.Context, err error) bool {
 		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
 		return true
 	}
+	if errors.Is(err, repo.ErrUnprocessable) {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": strings.TrimPrefix(err.Error(), "unprocessable: ")})
+		return true
+	}
 	if errors.Is(err, repo.ErrConflict) {
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return true
@@ -271,6 +275,11 @@ func (a *API) postRequisition(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "nextActionDue must be YYYY-MM-DD"})
 		return
 	}
+	dept, ok := a.checkDepartment(c, body.Dept)
+	if !ok {
+		return
+	}
+	body.Dept = dept
 	row, err := a.procurement.CreateRequisition(
 		requisitionCtx(c),
 		strings.TrimSpace(body.Title),

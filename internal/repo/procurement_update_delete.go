@@ -396,11 +396,20 @@ func (p *Procurement) DeleteRequisition(ctx context.Context, id string, auditUse
 		return err
 	}
 	if budgetCommitted && !preReleased && strings.TrimSpace(budgetID) != "" && total > 0 {
+		// Give back the base amount frozen at approval, not the raw total: in a
+		// foreign currency the two differ, and the envelope is in base.
+		base, err := p.stampedBaseAmount(ctx, tx, "requisitions", id, money(total), false)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE budgets
 			SET pre_committed = GREATEST(pre_committed - $2, 0),
 			    remaining = allocated - GREATEST(pre_committed - $2, 0) - committed - spent
-			WHERE id = $1`, budgetID, total); err != nil {
+			WHERE id = $1`, budgetID, base); err != nil {
+			return err
+		}
+		if err := p.enqueueBudgetCommitmentSnapshot(ctx, tx, budgetID); err != nil {
 			return err
 		}
 	}

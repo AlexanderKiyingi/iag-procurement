@@ -36,12 +36,13 @@ const (
 	Time        Family = "time"
 	Temperature Family = "temperature"
 	Ratio       Family = "ratio"
+	Energy      Family = "energy"
 	Packaging   Family = "packaging"
 	Other       Family = "other"
 )
 
 // Families lists every family, in display order.
-var Families = []Family{Mass, Volume, Count, Packaging, Length, Area, Time, Temperature, Ratio, Other}
+var Families = []Family{Mass, Volume, Count, Packaging, Length, Area, Time, Temperature, Ratio, Energy, Other}
 
 // ValidFamily reports whether f is a known family.
 func ValidFamily(f Family) bool {

@@ -178,6 +178,10 @@ func planErr(err error) error {
 		switch pe.Code {
 		case "23505":
 			return fmt.Errorf("%w: that reference is already used in this allocation's plan", ErrConflict)
+		case "23001":
+			// ON DELETE RESTRICT (objectives under activities) raises
+			// restrict_violation, not 23503; it used to surface as a 500.
+			return fmt.Errorf("%w: other plan entries depend on this one; remove or move them first", ErrConflict)
 		case "23503":
 			if strings.Contains(pe.Message, "update or delete") {
 				return fmt.Errorf("%w: other plan entries depend on this one; remove or move them first", ErrConflict)
