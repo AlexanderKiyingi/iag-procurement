@@ -70,6 +70,10 @@ type Config struct {
 	// (PROCUREMENT_INVOICES_IN_FINANCE=true). Reads, edits of existing
 	// invoices and supplier-portal submissions are unchanged. Off by default.
 	InvoicesInFinance bool
+
+	// BudgetsFromFinance: budgets are made in Finance; POST and DELETE /budgets
+	// are refused (PROCUREMENT_BUDGETS_FROM_FINANCE).
+	BudgetsFromFinance bool
 	// UpstreamERP is HR's base URL (UPSTREAM_ERP or ERP_URL). Set, the
 	// department picker and the department check read HR's departments.
 	UpstreamERP string
@@ -239,6 +243,7 @@ func Load() (*Config, error) {
 		LowStockDept:          strings.TrimSpace(os.Getenv("PROCUREMENT_LOW_STOCK_DEPT")),
 		FollowItems:           strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_FOLLOW_ITEMS")), "true"),
 		InvoicesInFinance:     strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_INVOICES_IN_FINANCE")), "true"),
+		BudgetsFromFinance:    strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_BUDGETS_FROM_FINANCE")), "true"),
 		UpstreamERP:           strings.TrimSpace(getenv("UPSTREAM_ERP", os.Getenv("ERP_URL"))),
 		DepartmentsFromHR:     strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_DEPARTMENTS_FROM_HR")), "true"),
 		UOMStrict:             strings.EqualFold(strings.TrimSpace(os.Getenv("UOM_STRICT")), "true"),

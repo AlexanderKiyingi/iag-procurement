@@ -177,6 +177,14 @@ func SettingsRegistry(c *config.Config) *settings.Registry {
 			Current:     func() any { return c.InvoicesInFinance },
 		},
 		settings.Setting{
+			Key: "PROCUREMENT_BUDGETS_FROM_FINANCE", Group: "Budgets", Kind: settings.Bool, Default: "false",
+			Label:       "Budgets are made in Finance",
+			Description: "On: budgets cannot be created or deleted here. Budgets that come from Finance are always read-only here, whatever this says.",
+			Critical:    true,
+			ConnectsTo:  "finance",
+			Current:     func() any { return c.BudgetsFromFinance },
+		},
+		settings.Setting{
 			Key: "PROCUREMENT_FINANCE_PAYMENT_WRITEBACK_ENABLED", Group: "Finance", Kind: settings.Bool, Default: "false",
 			Label:       "Mark invoices and orders paid when Finance pays them",
 			Description: "Follow Finance's payment events and settle the matching invoice and purchase order.",
