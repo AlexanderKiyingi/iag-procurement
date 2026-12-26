@@ -22,7 +22,7 @@ func fxRateToBaseQ(ctx context.Context, q querier, currency string) (float64, bo
 	err := q.QueryRow(ctx, `
 		SELECT rate::float8 FROM fx_rates
 		WHERE currency = $1 AND base_currency = $2 AND as_of_date <= $3::date
-		ORDER BY as_of_date DESC LIMIT 1`, currency, base, time.Now().UTC().Format("2006-01-02")).Scan(&rate)
+		ORDER BY as_of_date DESC LIMIT 1`, currency, base, businessDay(fxNow())).Scan(&rate)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && rate <= 0) {
 		return 0, false, nil
 	}
