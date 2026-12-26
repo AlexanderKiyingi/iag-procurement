@@ -2,8 +2,10 @@ package repo
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/url"
 	"strconv"
@@ -82,6 +84,88 @@ func ParseLowStock(data map[string]any) LowStock {
 		FacilityCode: str("facility_code"), FacilityName: str("facility_name"), FacilityDepartment: str("facility_department"),
 		Qty: num("qty"), MinQty: num("min_qty"), MaxQty: num("max_qty"), ReorderQty: num("reorder_qty"),
 	}
+}
+
+// LowStockSharedDeptSetting is the in-app setting naming the department that
+// pays for restocking shared (General) stock: a JSON string holding an HR
+// department code, or "".
+const LowStockSharedDeptSetting = "lowstock.shared-department"
+
+// lowStockSharedDeptTTL is how long a read of the setting is reused, so a
+// change in the app takes effect within seconds, without a redeploy.
+const lowStockSharedDeptTTL = 30 * time.Second
+
+// usesSharedDept reports whether the report is for shared stock charged to the
+// in-app shared department: no site department, and either the General pool
+// (stock_department "") or an older warehouse (no stock_department field)
+// naming no department.
+func (l LowStock) usesSharedDept() bool {
+	if strings.TrimSpace(l.FacilityDepartment) != "" {
+		return false
+	}
+	if l.HasStockDepartment {
+		return strings.TrimSpace(l.StockDepartment) == ""
+	}
+	return strings.TrimSpace(l.Department) == ""
+}
+
+// ChargedDept is the department a restock is charged to.
+//  1. A site report naming facility_department: that.
+//  2. A department-stock report (stock_department set), or an older
+//     warehouse's report that names a department: the report's department,
+//     else envDept (PROCUREMENT_LOW_STOCK_DEPT).
+//  3. Shared stock (General pool, no site department): the in-app setting
+//     sharedDept when set, else the report's department (the warehouse's
+//     guess), else envDept.
+//
+// sharedDept is only read for case 3; pass "" otherwise.
+func (l LowStock) ChargedDept(sharedDept, envDept string) string {
+	first := func(vals ...string) string {
+		for _, v := range vals {
+			if v = strings.TrimSpace(v); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	if fd := strings.TrimSpace(l.FacilityDepartment); fd != "" {
+		return fd
+	}
+	if l.usesSharedDept() {
+		return first(sharedDept, l.Department, envDept)
+	}
+	return first(l.Department, envDept)
+}
+
+// lowStockSharedDept reads the shared-stock department from the app settings,
+// cached for a short while. An unreadable or malformed setting counts as unset
+// (and is logged), so the warehouse's guess and the environment still apply.
+func (p *Procurement) lowStockSharedDept(ctx context.Context) string {
+	p.lsMu.Lock()
+	if !p.lsAt.IsZero() && time.Since(p.lsAt) < lowStockSharedDeptTTL {
+		v := p.lsDept
+		p.lsMu.Unlock()
+		return v
+	}
+	p.lsMu.Unlock()
+
+	s, err := p.GetAppSetting(ctx, LowStockSharedDeptSetting)
+	if err != nil {
+		log.Printf("procurement: low stock: cannot read setting %s, using the warehouse's department or PROCUREMENT_LOW_STOCK_DEPT: %v", LowStockSharedDeptSetting, err)
+		return ""
+	}
+	v := ""
+	if len(s.Value) > 0 {
+		if err := json.Unmarshal(s.Value, &v); err != nil {
+			log.Printf("procurement: low stock: setting %s is not a text value, ignored", LowStockSharedDeptSetting)
+			v = ""
+		}
+	}
+	v = strings.TrimSpace(v)
+	p.lsMu.Lock()
+	p.lsDept, p.lsAt = v, time.Now()
+	p.lsMu.Unlock()
+	return v
 }
 
 // RestockQty is how much to ask for: the warehouse's reorder quantity, else up
@@ -201,13 +285,11 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 	if !(qty > 0) {
 		return nil, false, nil
 	}
-	dept := strings.TrimSpace(l.Department)
-	if dept == "" {
-		dept = strings.TrimSpace(l.FacilityDepartment)
+	shared := ""
+	if l.usesSharedDept() {
+		shared = p.lowStockSharedDept(ctx)
 	}
-	if dept == "" {
-		dept = strings.TrimSpace(fallbackDept)
-	}
+	dept := l.ChargedDept(shared, fallbackDept)
 	facility := strings.TrimSpace(l.FacilityCode)
 	month := lowStockMonth(now)
 	var prefix string
