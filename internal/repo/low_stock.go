@@ -44,6 +44,13 @@ type LowStock struct {
 	// warehouses do not send the field at all.
 	StockDepartment    string
 	HasStockDepartment bool
+	// FacilityCode / FacilityName name the warehouse site that is low; empty
+	// for the central pool (the only behaviour before per-site low stock).
+	// FacilityDepartment is the department the site belongs to; it is charged
+	// when the event names no department itself.
+	FacilityCode       string
+	FacilityName       string
+	FacilityDepartment string
 	Qty                float64
 	MinQty             float64
 	MaxQty             float64 // 0 when the warehouse sends none (omitted or null)
@@ -72,6 +79,7 @@ func ParseLowStock(data map[string]any) LowStock {
 		SKU: str("sku"), Name: str("name"), UOM: str("uom"), BinCode: str("bin_code"),
 		Department:      str("department"),
 		StockDepartment: str("stock_department"), HasStockDepartment: hasPool,
+		FacilityCode: str("facility_code"), FacilityName: str("facility_name"), FacilityDepartment: str("facility_department"),
 		Qty: num("qty"), MinQty: num("min_qty"), MaxQty: num("max_qty"), ReorderQty: num("reorder_qty"),
 	}
 }
@@ -143,6 +151,24 @@ func lowStockPoolRefPrefix(sku, pool string) string {
 	return lowStockPoolSKUPrefix(sku) + lowStockPoolKey(pool) + ":"
 }
 
+// lowStockFacilityKey is how a site code is compared: trimmed,
+// case-insensitive, escaped (so a ":" cannot shift the parts of the ref).
+func lowStockFacilityKey(code string) string {
+	return url.QueryEscape(strings.ToLower(strings.TrimSpace(code)))
+}
+
+// lowStockSiteRefPrefix is the origin_ref prefix of the restocks of one SKU
+// from one stock pool at one site: lowstock-pool:<sku>:<pool>:<site>:<YYYY-MM>.
+// With no site it is the central-pool prefix, exactly as before sites existed.
+// Matching a prefix alone cannot tell the two forms apart, so every check
+// also requires what follows the prefix to be a bare month.
+func lowStockSiteRefPrefix(sku, pool, facilityCode string) string {
+	if strings.TrimSpace(facilityCode) == "" {
+		return lowStockPoolRefPrefix(sku, pool)
+	}
+	return lowStockPoolRefPrefix(sku, pool) + lowStockFacilityKey(facilityCode) + ":"
+}
+
 // openReqStatus is the SQL test for a requisition still in flight.
 const openReqStatus = `lower(status) IN ('draft', 'pending approval', 'approved', 'ordered')`
 
@@ -177,27 +203,32 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 	}
 	dept := strings.TrimSpace(l.Department)
 	if dept == "" {
+		dept = strings.TrimSpace(l.FacilityDepartment)
+	}
+	if dept == "" {
 		dept = strings.TrimSpace(fallbackDept)
 	}
+	facility := strings.TrimSpace(l.FacilityCode)
 	month := lowStockMonth(now)
 	var prefix string
 	var seen bool
-	if l.HasStockDepartment {
-		prefix = lowStockPoolRefPrefix(l.SKU, l.StockDepartment)
+	if l.HasStockDepartment || facility != "" {
+		prefix = lowStockSiteRefPrefix(l.SKU, l.StockDepartment, facility)
 		err = p.pool.QueryRow(ctx, `
 		SELECT EXISTS(
 			SELECT 1 FROM requisitions
 			WHERE origin_system = $1
 			  AND (
 			    (left(origin_ref, length($2)) = $2
+			      AND substr(origin_ref, length($2) + 1) ~ '^[0-9]{4}-[0-9]{2}$'
 			      AND (`+openReqStatus+` OR origin_ref = $2 || $3::text))
-			    OR (substr(origin_ref, length(origin_ref) - 6) ~ '^[0-9]{4}-[0-9]{2}$'
+			    OR (NOT $5::bool AND substr(origin_ref, length(origin_ref) - 6) ~ '^[0-9]{4}-[0-9]{2}$'
 			      AND origin_ref IN (
 			        'lowstock:' || $4::text || ':' || substr(origin_ref, length(origin_ref) - 6),
 			        'lowstock:' || $4::text || ':' || lower(btrim(dept)) || ':' || substr(origin_ref, length(origin_ref) - 6))
 			      AND (`+openReqStatus+` OR substr(origin_ref, length(origin_ref) - 6) = $3))
 			  ))`,
-			OriginWarehouse, prefix, month, l.SKU,
+			OriginWarehouse, prefix, month, l.SKU, facility != "",
 		).Scan(&seen)
 	} else {
 		deptKey := lowStockDeptKey(dept)
@@ -228,7 +259,11 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 	}
 	if seen {
 		// Already asked: fill in what the open request was raised without.
-		if err := p.refreshOpenLowStock(ctx, l.SKU, dept); err != nil {
+		scope := ""
+		if facility != "" {
+			scope = prefix
+		}
+		if err := p.refreshOpenLowStock(ctx, l.SKU, dept, scope); err != nil {
 			return nil, false, err
 		}
 		return nil, false, nil
@@ -278,6 +313,11 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 			why += " in General stock"
 		}
 	}
+	if site := strings.TrimSpace(l.FacilityName); site != "" {
+		why += " at " + site
+	} else if facility != "" {
+		why += " at " + facility
+	}
 	why += ". Raised automatically by the warehouse low-stock check."
 	if strings.TrimSpace(l.Department) == "" && dept != "" {
 		why += " The warehouse named no using department, so it is charged to " + dept + "."
@@ -323,7 +363,12 @@ func (p *Procurement) RaiseLowStockRequisition(ctx context.Context, l LowStock, 
 //   - lines at price 0 take the catalogue's last price, and the total follows.
 //
 // Approved or signed requests are never touched.
-func (p *Procurement) refreshOpenLowStock(ctx context.Context, sku, dept string) error {
+//
+// siteRefPrefix scopes the refresh to one site's requests (the exact
+// lowstock-pool:<sku>:<pool>:<site>: prefix); "" refreshes the central ones
+// (older and pool refs) and never touches a site's request, whose department
+// is the site's own.
+func (p *Procurement) refreshOpenLowStock(ctx context.Context, sku, dept, siteRefPrefix string) error {
 	dept = strings.TrimSpace(dept)
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -335,13 +380,18 @@ func (p *Procurement) refreshOpenLowStock(ctx context.Context, sku, dept string)
 		SELECT r.id::text, COALESCE(btrim(r.dept), ''), COALESCE(r.budget_id::text, '')
 		FROM requisitions r
 		WHERE r.origin_system = $1
-		  AND (left(r.origin_ref, length($2)) = $2 OR left(r.origin_ref, length($3)) = $3)
+		  AND (
+		    ($4 <> '' AND left(r.origin_ref, length($4)) = $4
+		      AND substr(r.origin_ref, length($4) + 1) ~ '^[0-9]{4}-[0-9]{2}$')
+		    OR ($4 = '' AND (left(r.origin_ref, length($2)) = $2
+		      OR (left(r.origin_ref, length($3)) = $3
+		        AND r.origin_ref ~ '^lowstock-pool:[^:]*:[^:]*:[0-9]{4}-[0-9]{2}$'))))
 		  AND lower(btrim(r.status)) = 'pending approval'
 		  AND NOT COALESCE(r.budget_committed, FALSE)
 		  AND NOT EXISTS (SELECT 1 FROM requisition_approval_state s WHERE s.requisition_id = r.id)
 		  AND NOT EXISTS (SELECT 1 FROM requisition_approvals a WHERE a.requisition_id = r.id)
 		FOR UPDATE OF r`,
-		OriginWarehouse, lowStockLegacyRefPrefix(sku), lowStockPoolSKUPrefix(sku))
+		OriginWarehouse, lowStockLegacyRefPrefix(sku), lowStockPoolSKUPrefix(sku), siteRefPrefix)
 	if err != nil {
 		return err
 	}
