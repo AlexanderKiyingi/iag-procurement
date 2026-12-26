@@ -86,8 +86,9 @@ var (
 )
 
 // nextSeqNo returns the next number in a series: prefix-0001, prefix-0002, …
-// (wider past 9999). It is one past the highest number of that shape already
-// stored. Older numbers were 8 random hex characters (PR-2026-3ab23e73); they
+// (wider past 9999). It is one past the larger of the highest number of that
+// shape already stored and the last number the series handed out, so a number
+// is never reused after a delete (gaps are expected). Older numbers were 8 random hex characters (PR-2026-3ab23e73); they
 // stay as they are and never count, because only 4 to 6 digits match, so even
 // an all-digit hex number (PR-2026-12345678) cannot push the series forward.
 //
@@ -107,7 +108,29 @@ func nextSeqNo(ctx context.Context, q pgx.Tx, s docSeries, prefix string) (strin
 		WHERE `+s.column+` ~ $1`, pattern).Scan(&max); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s-%04d", prefix, max+1), nil
+	// The counter remembers the last number handed out, so deleting the
+	// newest document never frees its number (migration 075). Reading and
+	// writing it under the same advisory lock keeps concurrent creates apart.
+	// It is written in the caller's transaction: a create that rolls back
+	// hands its number back, one that commits keeps it for good.
+	key := s.table + ":" + prefix
+	var last int
+	err := q.QueryRow(ctx, `SELECT last_no FROM doc_number_counters WHERE series = $1`, key).Scan(&last)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	next := max
+	if last > next {
+		next = last
+	}
+	next++
+	if _, err := q.Exec(ctx, `
+		INSERT INTO doc_number_counters (series, last_no) VALUES ($1, $2)
+		ON CONFLICT (series) DO UPDATE
+		SET last_no = GREATEST(doc_number_counters.last_no, EXCLUDED.last_no), updated_at = now()`, key, next); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s-%04d", prefix, next), nil
 }
 
 // forcedDocNo lets tests hand out chosen numbers for a prefix (to force a

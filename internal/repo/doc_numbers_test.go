@@ -333,6 +333,9 @@ func TestDocNumbersAreSequential(t *testing.T) {
 	if _, err := pool.Exec(ctx, `DELETE FROM requisitions WHERE doc_no LIKE 'PR-2031-%' OR doc_no LIKE 'PR-2032-%'`); err != nil {
 		t.Fatalf("clear series: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `DELETE FROM doc_number_counters WHERE series IN ('requisitions:PR-2031', 'requisitions:PR-2032')`); err != nil {
+		t.Fatalf("clear counters: %v", err)
+	}
 	seed := func(no string) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, `INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, total, currency)
@@ -434,5 +437,84 @@ func TestEveryNumberedIndexHasASeries(t *testing.T) {
 	}
 	if seen < 10 {
 		t.Fatalf("matched only %d numbering calls; the pattern no longer fits the code", seen)
+	}
+}
+
+// Deleting the newest document never frees its number for the next one
+// (plan P1): PR-2026-0014 and PO-2026-0001 were each handed out twice live.
+// A create that rolls back does hand its number back.
+func TestDocNumbersAreNeverReused(t *testing.T) {
+	pool, _ := budgetControlPool(t)
+	ctx := context.Background()
+	at := time.Date(2033, 3, 1, 9, 0, 0, 0, time.UTC)
+	for _, q := range []string{
+		`DELETE FROM requisitions WHERE doc_no LIKE 'PR-2033-%'`,
+		`DELETE FROM doc_number_counters WHERE series = 'requisitions:PR-2033'`,
+	} {
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatalf("clear: %v", err)
+		}
+	}
+	create := func(commit bool) string {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		no, err := insertWithDocNo(ctx, tx, docKindRequisition, at, requisitionsDocNoKey, func(q pgx.Tx, docNo string) error {
+			_, err := q.Exec(ctx, `INSERT INTO requisitions (doc_no, title, dept, requester, priority, status, created_at, total, currency)
+				VALUES ($1,'NoReuse','Ops','t','Medium','Draft',now(),1,'UGX')`, docNo)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("insertWithDocNo: %v", err)
+		}
+		if commit {
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return no
+	}
+	if a, b := create(true), create(true); a != "PR-2033-0001" || b != "PR-2033-0002" {
+		t.Fatalf("got %q then %q", a, b)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM requisitions WHERE doc_no = 'PR-2033-0002'`); err != nil {
+		t.Fatal(err)
+	}
+	if c := create(true); c != "PR-2033-0003" {
+		t.Fatalf("after deleting the newest got %q, want PR-2033-0003 (0002 must not come back)", c)
+	}
+	// Every row deleted: the series still carries on.
+	if _, err := pool.Exec(ctx, `DELETE FROM requisitions WHERE doc_no LIKE 'PR-2033-%'`); err != nil {
+		t.Fatal(err)
+	}
+	if d := create(false); d != "PR-2033-0004" {
+		t.Fatalf("after deleting all got %q, want PR-2033-0004", d)
+	}
+	// That create rolled back, so 0004 was never used and is handed out again.
+	if e := create(true); e != "PR-2033-0004" {
+		t.Fatalf("after a rolled-back create got %q, want PR-2033-0004", e)
+	}
+	// The plain series without a unique index (invoices) never go back either.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `DELETE FROM doc_number_counters WHERE series = 'invoices:ZZNR'`); err != nil {
+		t.Fatal(err)
+	}
+	a, err := nextSeqNo(ctx, tx, invoiceNoSeries, "ZZNR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := nextSeqNo(ctx, tx, invoiceNoSeries, "ZZNR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a != "ZZNR-0001" || b != "ZZNR-0002" {
+		t.Fatalf("invoice series without stored rows: got %q then %q", a, b)
 	}
 }
