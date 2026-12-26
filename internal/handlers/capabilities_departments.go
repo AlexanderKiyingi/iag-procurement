@@ -12,9 +12,10 @@ import (
 // getCapabilities tells the screens which switches are on, so they can hide
 // what the service would refuse rather than fail on save.
 func (a *API) getCapabilities(c *gin.Context) {
-	invoices, depts := false, false
+	invoices, depts, budgets := false, false, false
 	if a.cfg != nil {
 		invoices = a.cfg.InvoicesInFinance
+		budgets = a.cfg.BudgetsFromFinance
 		depts = a.cfg.DepartmentsFromHR && a.departments.Configured()
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -22,6 +23,8 @@ func (a *API) getCapabilities(c *gin.Context) {
 		"invoicesInFinance": invoices,
 		// Budget and requisition departments must be one of HR's.
 		"departmentsFromHR": depts,
+		// POST and DELETE /budgets answer 409: budgets are made in Finance.
+		"budgetsFromFinance": budgets,
 	})
 }
 

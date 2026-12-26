@@ -153,6 +153,10 @@ func mapProcurementErr(c *gin.Context, err error) bool {
 		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
 		return true
 	}
+	if errors.Is(err, repo.ErrUnprocessable) {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": strings.TrimPrefix(err.Error(), "unprocessable: ")})
+		return true
+	}
 	if errors.Is(err, repo.ErrConflict) {
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return true

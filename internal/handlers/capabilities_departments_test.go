@@ -46,17 +46,19 @@ func TestCapabilities(t *testing.T) {
 		name          string
 		a             *API
 		invoices, dep bool
+		budgets       bool
 	}{
-		{"all off", &API{cfg: &config.Config{}}, false, false},
-		{"invoices in finance", &API{cfg: &config.Config{InvoicesInFinance: true}}, true, false},
+		{"all off", &API{cfg: &config.Config{}}, false, false, false},
+		{"budgets in finance", &API{cfg: &config.Config{BudgetsFromFinance: true}}, false, false, true},
+		{"invoices in finance", &API{cfg: &config.Config{InvoicesInFinance: true}}, true, false, false},
 		// The department switch only counts when HR is configured.
-		{"dept switch without HR", &API{cfg: &config.Config{DepartmentsFromHR: true}}, false, false},
-		{"dept switch with HR", &API{cfg: &config.Config{DepartmentsFromHR: true}, departments: hr}, false, true},
-		{"no config", &API{}, false, false},
+		{"dept switch without HR", &API{cfg: &config.Config{DepartmentsFromHR: true}}, false, false, false},
+		{"dept switch with HR", &API{cfg: &config.Config{DepartmentsFromHR: true}, departments: hr}, false, true, false},
+		{"no config", &API{}, false, false, false},
 	}
 	for _, c := range cases {
 		out := getJSON(t, c.a, "/capabilities", c.a.getCapabilities)
-		if out["invoicesInFinance"] != c.invoices || out["departmentsFromHR"] != c.dep {
+		if out["invoicesInFinance"] != c.invoices || out["departmentsFromHR"] != c.dep || out["budgetsFromFinance"] != c.budgets {
 			t.Errorf("%s: %v", c.name, out)
 		}
 	}
@@ -120,5 +122,25 @@ func TestCheckDepartment(t *testing.T) {
 	noHR := &API{cfg: &config.Config{DepartmentsFromHR: true}}
 	if code, _, got := checkDept(noHR, "Anything"); code != http.StatusNoContent || got != "Anything" {
 		t.Fatalf("no HR: %d %q", code, got)
+	}
+}
+
+// With the switch on, creating and deleting budgets is refused before the
+// store is touched, in plain words.
+func TestBudgetsFromFinanceRefusesCreateAndDelete(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	a := &API{cfg: &config.Config{BudgetsFromFinance: true}}
+	r := gin.New()
+	r.POST("/budgets", a.postBudget)
+	r.DELETE("/budgets/:id", a.deleteBudget)
+	for _, req := range []*http.Request{
+		httptest.NewRequest(http.MethodPost, "/budgets", strings.NewReader(`{"code":"X","allocated":1}`)),
+		httptest.NewRequest(http.MethodDelete, "/budgets/abc", nil),
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Budgets are made in Finance") {
+			t.Errorf("%s %s: %d %s", req.Method, req.URL.Path, w.Code, w.Body.String())
+		}
 	}
 }

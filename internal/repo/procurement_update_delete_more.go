@@ -177,6 +177,25 @@ func (p *Procurement) DeleteItem(ctx context.Context, id string, auditUser strin
 	return tx.Commit(ctx)
 }
 
+// ErrBudgetFromFinance is the refusal for any change to a Finance envelope.
+var ErrBudgetFromFinance error = conflictMsg("This budget comes from Finance; change it there.")
+
+// conflictMsg is an ErrConflict whose text is shown to the user as written.
+type conflictMsg string
+
+func (e conflictMsg) Error() string        { return string(e) }
+func (e conflictMsg) Is(target error) bool { return target == ErrConflict }
+
+// isFinanceBudgetCode reports whether code is a Finance-mirrored envelope.
+func isFinanceBudgetCode(code string) bool { return strings.HasPrefix(code, "FIN:") }
+
+// UpdateBudget changes a local envelope. Finance envelopes (code FIN:...) are
+// read-only for every field the service stores (code, period, dept, allocated);
+// a request that would change one is refused with ErrBudgetFromFinance, and a
+// request that repeats the stored values is a no-op. A local envelope cannot be
+// set below what is already reserved or spent (ErrUnprocessable). The audit row
+// lists every changed field old -> new, and the commitment snapshot is emitted
+// so Finance's copy and the threshold alerts follow the edit.
 func (p *Procurement) UpdateBudget(ctx context.Context, id string, code, period *string, allocated *float64, dept *string, auditUser string) (*models.Budget, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -192,41 +211,73 @@ func (p *Procurement) UpdateBudget(ctx context.Context, id string, code, period 
 	}
 	defer tx.Rollback(ctx)
 
-	// Update budget; if allocated changes, recompute remaining from the existing
-	// three-stage balances. remaining = allocated - pre_committed - committed - spent
-	var allocArg *decimal.Decimal // exact decimal, not a float64 parameter
-	if allocated != nil {
-		d := money(*allocated)
-		allocArg = &d
+	var old models.Budget
+	var oldAlloc, pre, comm, spent decimal.Decimal
+	err = tx.QueryRow(ctx, `
+		SELECT code, period, COALESCE(dept,''), allocated, pre_committed, committed, spent
+		FROM budgets WHERE id = $1 FOR UPDATE`, id,
+	).Scan(&old.Code, &old.Period, &old.Dept, &oldAlloc, &pre, &comm, &spent)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
 	}
-	ct, err := tx.Exec(ctx, `
-		UPDATE budgets b SET
-			code = COALESCE($2, code),
-			period = COALESCE($3, period),
-			allocated = COALESCE($4, allocated),
-			dept = COALESCE($5, dept),
-			remaining = (COALESCE($4, allocated) - pre_committed - committed - spent)
-		WHERE id = $1`,
-		id, code, period, allocArg, dept,
-	)
 	if err != nil {
 		return nil, err
 	}
-	if ct.RowsAffected() == 0 {
-		return nil, ErrNotFound
+
+	var changes []string
+	if code != nil && strings.TrimSpace(*code) != old.Code {
+		changes = append(changes, fmt.Sprintf("code %s -> %s", old.Code, strings.TrimSpace(*code)))
 	}
-	if auditUser == "" {
-		auditUser = "unknown"
+	if period != nil && *period != old.Period {
+		changes = append(changes, fmt.Sprintf("period %s -> %s", old.Period, *period))
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO audit_entries (username, action, target, detail) VALUES ($1,$2,$3,$4)`,
-		auditUser, "update", id, "budget updated",
-	); err != nil {
-		return nil, err
+	if dept != nil && *dept != old.Dept {
+		changes = append(changes, fmt.Sprintf("dept %s -> %s", old.Dept, *dept))
+	}
+	var allocArg *decimal.Decimal // exact decimal, not a float64 parameter
+	if allocated != nil {
+		d := money(*allocated)
+		if !d.Equal(oldAlloc) {
+			changes = append(changes, fmt.Sprintf("allocated %s -> %s", oldAlloc.StringFixed(2), d.StringFixed(2)))
+			allocArg = &d
+			if d.LessThan(pre.Add(comm).Add(spent)) {
+				return nil, fmt.Errorf("%w: allocated %s is below what is already reserved or spent (%s)",
+					ErrUnprocessable, d.StringFixed(2), pre.Add(comm).Add(spent).StringFixed(2))
+			}
+		}
+	}
+	if isFinanceBudgetCode(old.Code) && len(changes) > 0 {
+		return nil, ErrBudgetFromFinance
+	}
+	if len(changes) > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE budgets b SET
+				code = COALESCE($2, code),
+				period = COALESCE($3, period),
+				allocated = COALESCE($4, allocated),
+				dept = COALESCE($5, dept),
+				remaining = (COALESCE($4, allocated) - pre_committed - committed - spent)
+			WHERE id = $1`,
+			id, code, period, allocArg, dept,
+		); err != nil {
+			return nil, err
+		}
+		if auditUser == "" {
+			auditUser = "unknown"
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO audit_entries (username, action, target, detail) VALUES ($1,$2,$3,$4)`,
+			auditUser, "update", id, "budget updated: "+strings.Join(changes, "; "),
+		); err != nil {
+			return nil, err
+		}
+		if err := p.enqueueBudgetCommitmentSnapshot(ctx, tx, id); err != nil {
+			return nil, err
+		}
 	}
 
 	var out models.Budget
 	if err := tx.QueryRow(ctx, `
-		SELECT id, code, period, allocated, pre_committed, committed, spent, remaining, dept FROM budgets WHERE id = $1`, id,
+		SELECT id, code, period, allocated, pre_committed, committed, spent, remaining, COALESCE(dept,'') FROM budgets WHERE id = $1`, id,
 	).Scan(&out.ID, &out.Code, &out.Period, &out.Allocated, &out.PreCommitted, &out.Committed, &out.Spent, &out.Remaining, &out.Dept); err != nil {
 		return nil, err
 	}
@@ -247,18 +298,23 @@ func (p *Procurement) DeleteBudget(ctx context.Context, id string, auditUser str
 	}
 	defer tx.Rollback(ctx)
 
-	ct, err := tx.Exec(ctx, `DELETE FROM budgets WHERE id = $1`, id)
-	if err != nil {
+	var code string
+	if err := tx.QueryRow(ctx, `SELECT code FROM budgets WHERE id = $1 FOR UPDATE`, id).Scan(&code); errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
 		return err
 	}
-	if ct.RowsAffected() == 0 {
-		return ErrNotFound
+	if isFinanceBudgetCode(code) {
+		return ErrBudgetFromFinance
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM budgets WHERE id = $1`, id); err != nil {
+		return err
 	}
 	if auditUser == "" {
 		auditUser = "unknown"
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO audit_entries (username, action, target, detail) VALUES ($1,$2,$3,$4)`,
-		auditUser, "delete", id, "budget deleted",
+		auditUser, "delete", id, "budget deleted: "+code,
 	); err != nil {
 		return err
 	}
