@@ -168,6 +168,7 @@ func migrationFiles() []string {
 		"070_units_of_measure.sql",
 		"071_base_unit_changes.sql",
 		"073_app_settings.sql",
+		"074_budget_controls.sql",
 	}
 }
 

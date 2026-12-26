@@ -144,6 +144,9 @@ func (a *API) Mount(r *gin.Engine) {
 				// resolve (finance owns stock items).
 				data.GET("/items/unlinked", a.listUnlinkedItems)
 				data.GET("/budgets", a.listBudgets)
+				// Finance's control levels and every overspend they let through.
+				data.GET("/budgets/controls", a.listBudgetControls)
+				data.GET("/budgets/overruns", a.listBudgetOverruns)
 				data.GET("/fx-rates", a.listFXRates)
 				data.GET("/requisitions", a.listRequisitions)
 				data.GET("/requisitions/approval-tiers", a.listApprovalTiers)

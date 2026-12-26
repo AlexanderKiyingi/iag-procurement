@@ -128,10 +128,16 @@ func (p *Procurement) applyBudgetCommitment(ctx context.Context, tx pgx.Tx, reqI
 		if err != nil {
 			return err
 		}
-		available := bal.available()
-		if baseTotal.GreaterThan(available) {
-			return fmt.Errorf("%w: requisition total %s (base) exceeds remaining budget %s for %s",
-				ErrInvalidArgument, fmt2(baseTotal), fmt2(available), budgetID)
+		// The department's control level decides what an overspend does
+		// (budget_levels.go): hard refuses past its tolerance; warn and off
+		// let it through and record it.
+		dec, err := p.checkBudget(ctx, tx, budgetID, bal, baseTotal)
+		if err != nil {
+			return err
+		}
+		if dec.refuse {
+			return fmt.Errorf("%w: requisition total %s (base) exceeds remaining budget %s for %s%s",
+				ErrInvalidArgument, fmt2(baseTotal), fmt2(bal.available()), budgetID, dec.refusalNote())
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE budgets
@@ -141,6 +147,9 @@ func (p *Procurement) applyBudgetCommitment(ctx context.Context, tx pgx.Tx, reqI
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE requisitions SET budget_committed = TRUE WHERE id = $1`, reqID); err != nil {
+			return err
+		}
+		if err := p.recordOverrun(ctx, tx, "requisition", reqID, docLabelFor(ctx, tx, "requisitions", reqID, "A request"), budgetID, baseTotal, dec); err != nil {
 			return err
 		}
 		return p.enqueueBudgetCommitmentSnapshot(ctx, tx, budgetID)
@@ -320,9 +329,13 @@ func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, b
 	if err != nil {
 		return err
 	}
-	if basePO.GreaterThan(bal.available()) {
-		return fmt.Errorf("%w: purchase order total %s (base) would exceed budget %s (committed %s, spent %s, pre-committed by other documents %s, allocated %s)",
-			ErrInvalidArgument, fmt2(basePO), budgetID, fmt2(bal.committed), fmt2(bal.spent), fmt2(bal.preCommitted), fmt2(bal.allocated))
+	dec, err := p.checkBudget(ctx, tx, budgetID, bal, basePO)
+	if err != nil {
+		return err
+	}
+	if dec.refuse {
+		return fmt.Errorf("%w: purchase order total %s (base) would exceed budget %s (committed %s, spent %s, pre-committed by other documents %s, allocated %s)%s",
+			ErrInvalidArgument, fmt2(basePO), budgetID, fmt2(bal.committed), fmt2(bal.spent), fmt2(bal.preCommitted), fmt2(bal.allocated), dec.refusalNote())
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE budgets
@@ -332,6 +345,9 @@ func (p *Procurement) applyPOEncumbrance(ctx context.Context, tx pgx.Tx, poID, b
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET budget_committed = TRUE WHERE id = $1`, poID); err != nil {
+		return err
+	}
+	if err := p.recordOverrun(ctx, tx, "purchase_order", poID, docLabelFor(ctx, tx, "purchase_orders", poID, "An order"), budgetID, basePO, dec); err != nil {
 		return err
 	}
 	return p.enqueueBudgetCommitmentSnapshot(ctx, tx, budgetID)

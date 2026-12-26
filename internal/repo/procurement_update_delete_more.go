@@ -1342,6 +1342,7 @@ func (p *Procurement) UpdatePurchaseOrder(
 			if err != nil {
 				return nil, err
 			}
+			var increase *budgetDecision
 			if delta.IsPositive() {
 				var bal envelopeBalances
 				if err := tx.QueryRow(ctx, `SELECT allocated, pre_committed, committed, spent FROM budgets WHERE id = $1 FOR UPDATE`, poBudgetID).
@@ -1349,8 +1350,15 @@ func (p *Procurement) UpdatePurchaseOrder(
 					if err != pgx.ErrNoRows {
 						return nil, err
 					}
-				} else if delta.GreaterThan(bal.available()) {
-					return nil, fmt.Errorf("%w: purchase order increase of %s (base) would exceed budget %s", ErrInvalidArgument, fmt2(delta), poBudgetID)
+				} else {
+					dec, err := p.checkBudget(ctx, tx, poBudgetID, bal, delta)
+					if err != nil {
+						return nil, err
+					}
+					if dec.refuse {
+						return nil, fmt.Errorf("%w: purchase order increase of %s (base) would exceed budget %s%s", ErrInvalidArgument, fmt2(delta), poBudgetID, dec.refusalNote())
+					}
+					increase = &dec
 				}
 			}
 			if _, err := tx.Exec(ctx, `
@@ -1359,6 +1367,11 @@ func (p *Procurement) UpdatePurchaseOrder(
 				    remaining = allocated - pre_committed - GREATEST(committed + $2, 0) - spent
 				WHERE id = $1`, poBudgetID, delta); err != nil {
 				return nil, err
+			}
+			if increase != nil {
+				if err := p.recordOverrun(ctx, tx, "purchase_order", id, docLabelFor(ctx, tx, "purchase_orders", id, "An order"), poBudgetID, delta, *increase); err != nil {
+					return nil, err
+				}
 			}
 			if err := p.enqueueBudgetCommitmentSnapshot(ctx, tx, poBudgetID); err != nil {
 				return nil, err
