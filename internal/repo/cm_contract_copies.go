@@ -38,6 +38,8 @@ type CMContractCopy struct {
 	Value     float64
 	Currency  string
 	Status    string
+	// ManagerName is who manages it; nil leaves the copy's as it is.
+	ManagerName *string
 	// UpdatedAt orders the copies: an older one never overwrites a newer.
 	UpdatedAt time.Time
 }
@@ -109,20 +111,21 @@ func (p *Procurement) UpsertCMContractCopy(ctx context.Context, in CMContractCop
 			UPDATE contracts SET
 				vendor_id = NULLIF($2::text, '')::uuid, title = $3, start_date = $4, end_date = $5,
 				value = $6, currency = $7, status = $8, cm_contract_number = $9,
-				cm_contractor = $10, cm_party_id = $11, cm_updated_at = COALESCE($12, cm_updated_at)
+				cm_contractor = $10, cm_party_id = $11, cm_updated_at = COALESCE($12, cm_updated_at),
+				cm_manager_name = COALESCE(btrim($13::text), cm_manager_name)
 			WHERE id::text = $1`,
 			id, vendor, title, start, end, in.Value, currency, strings.TrimSpace(in.Status),
-			strings.TrimSpace(in.Number), strings.TrimSpace(in.Contractor), strings.TrimSpace(in.PartyID), updatedAt)
+			strings.TrimSpace(in.Number), strings.TrimSpace(in.Contractor), strings.TrimSpace(in.PartyID), updatedAt, in.ManagerName)
 	} else {
 		_, err = insertWithPlainDocNo(ctx, tx, "CNT", contractsDocNoKey, func(q pgx.Tx, docNo string) error {
 			return q.QueryRow(ctx, `
 				INSERT INTO contracts (doc_no, vendor_id, title, start_date, end_date, value, currency, status,
-					committed_volume, notes, source, cm_contract_id, cm_contract_number, cm_contractor, cm_party_id, cm_updated_at)
-				VALUES ($1, NULLIF($2::text, '')::uuid, $3, $4, $5, $6, $7, $8, 0, '', $9, $10, $11, $12, $13, $14)
+					committed_volume, notes, source, cm_contract_id, cm_contract_number, cm_contractor, cm_party_id, cm_updated_at, cm_manager_name)
+				VALUES ($1, NULLIF($2::text, '')::uuid, $3, $4, $5, $6, $7, $8, 0, '', $9, $10, $11, $12, $13, $14, COALESCE(btrim($15::text), ''))
 				RETURNING id::text`,
 				docNo, vendor, title, start, end, in.Value, currency, strings.TrimSpace(in.Status),
 				SourceContractManagement, cmID, strings.TrimSpace(in.Number), strings.TrimSpace(in.Contractor),
-				strings.TrimSpace(in.PartyID), updatedAt).Scan(&id)
+				strings.TrimSpace(in.PartyID), updatedAt, in.ManagerName).Scan(&id)
 		})
 	}
 	if err != nil {

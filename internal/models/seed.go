@@ -460,6 +460,8 @@ type Contract struct {
 	// and its supplier party, on a copy.
 	CMContractor string `json:"cmContractor"`
 	CMPartyID    string `json:"cmPartyId"`
+	// CMManagerName is who manages the contract, chosen in Contract Management.
+	CMManagerName string `json:"cmManagerName"`
 	// POCount / OrderedTotal: purchase orders raised against this contract
 	// (rejected and cancelled ones left out), totals in the contract currency.
 	POCount      int     `json:"poCount"`
