@@ -430,6 +430,37 @@ type Invoice struct {
 	PossibleDuplicateOf []string `json:"possibleDuplicateOf,omitempty"`
 }
 
+// CMPaymentPosition is a contract's payments as Contract Management sent them.
+// Authorized includes what has since been paid; the figures are net of
+// retention, and currencies are never added together.
+type CMPaymentPosition struct {
+	AsOf       string              `json:"asOf"`
+	Currencies []CMCurrencyPayment `json:"currencies"`
+	Payments   []CMPayment         `json:"payments"`
+}
+
+type CMCurrencyPayment struct {
+	Currency          string  `json:"currency"`
+	Value             float64 `json:"value"`
+	Scheduled         float64 `json:"scheduled"`
+	InApproval        float64 `json:"inApproval"`
+	Authorized        float64 `json:"authorized"`
+	Paid              float64 `json:"paid"`
+	RetentionHeld     float64 `json:"retentionHeld"`
+	RetentionReleased float64 `json:"retentionReleased"`
+}
+
+type CMPayment struct {
+	PaymentID       string  `json:"paymentId"`
+	Milestone       string  `json:"milestone"`
+	Currency        string  `json:"currency"`
+	Amount          float64 `json:"amount"`
+	RetentionAmount float64 `json:"retentionAmount"`
+	Payable         float64 `json:"payable"`
+	Status          string  `json:"status"`
+	At              string  `json:"at"`
+}
+
 type Contract struct {
 	ID string `json:"id"`
 	// DocNo is the human-facing number (PR-2026-…, PO-…, GRN-…). Empty on
@@ -462,6 +493,9 @@ type Contract struct {
 	CMPartyID    string `json:"cmPartyId"`
 	// CMManagerName is who manages the contract, chosen in Contract Management.
 	CMManagerName string `json:"cmManagerName"`
+	// CMPayments is where the contract's payments stand in Contract Management
+	// (migration 079); absent until it has sent them.
+	CMPayments *CMPaymentPosition `json:"cmPayments,omitempty"`
 	// POCount / OrderedTotal: purchase orders raised against this contract
 	// (rejected and cancelled ones left out), totals in the contract currency.
 	POCount      int     `json:"poCount"`

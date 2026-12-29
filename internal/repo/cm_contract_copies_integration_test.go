@@ -86,6 +86,30 @@ func TestCMContractCopies(t *testing.T) {
 			t.Fatalf("manager step %d = %q, want %q", i, got, step.want)
 		}
 	}
+	// Payments: none until sent, the newest kept, one without them leaves them.
+	if get(id).CMPayments != nil {
+		t.Fatal("payments before any were sent")
+	}
+	position := func(at time.Time, paid float64) *models.CMPaymentPosition {
+		return &models.CMPaymentPosition{
+			AsOf:       at.Format(time.RFC3339Nano),
+			Currencies: []models.CMCurrencyPayment{{Currency: "UGX", Value: 60_000_000, Authorized: 900, Paid: paid, RetentionHeld: 100}},
+			Payments:   []models.CMPayment{{PaymentID: "p1", Milestone: "Slab", Currency: "UGX", Amount: 1000, RetentionAmount: 100, Payable: 900, Status: "Authorized"}},
+		}
+	}
+	for i, step := range []struct {
+		send *models.CMPaymentPosition
+		want float64
+	}{{position(t0, 0), 0}, {position(t0.Add(time.Minute), 900), 900}, {position(t0, 1), 900}, {nil, 900}} {
+		in.Payments = step.send // the contract itself has not changed
+		if _, _, err := p.UpsertCMContractCopy(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+		got := get(id).CMPayments
+		if got == nil || got.Currencies[0].Paid != step.want || got.Currencies[0].RetentionHeld != 100 || got.Payments[0].Milestone != "Slab" {
+			t.Fatalf("payments step %d = %+v, want paid %v", i, got, step.want)
+		}
+	}
 	first := in
 	first.ContractID, first.Number, first.PartyID = cm+"-B", in.Number+"-B", ""
 	if other, _, err := p.UpsertCMContractCopy(ctx, first); err != nil || get(other).CMManagerName != "Ben Okot" {

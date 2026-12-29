@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -215,13 +216,13 @@ func attachContractLinks(ctx context.Context, q querier, cs []*models.Contract) 
 	}
 	rows, err := q.Query(ctx, `
 		SELECT c.id::text, c.cm_contract_id, c.cm_contract_number,
-		       c.source, c.cm_contractor, c.cm_party_id, c.cm_manager_name,
+		       c.source, c.cm_contractor, c.cm_party_id, c.cm_manager_name, c.cm_payments,
 		       COUNT(po.id)::int, COALESCE(SUM(po.total), 0)::float8
 		FROM contracts c
 		LEFT JOIN purchase_orders po ON po.contract_id = c.id
 		     AND lower(po.status) NOT IN ('rejected', 'cancelled', 'canceled')
 		WHERE c.id = ANY($1::text[]::uuid[])
-		GROUP BY c.id, c.cm_contract_id, c.cm_contract_number, c.source, c.cm_contractor, c.cm_party_id, c.cm_manager_name`, ids)
+		GROUP BY c.id, c.cm_contract_id, c.cm_contract_number, c.source, c.cm_contractor, c.cm_party_id, c.cm_manager_name, c.cm_payments`, ids)
 	if err != nil {
 		return err
 	}
@@ -230,10 +231,18 @@ func attachContractLinks(ctx context.Context, q querier, cs []*models.Contract) 
 		var id, cmID, cmNo, source, contractor, party, manager string
 		var n int
 		var total float64
-		if err := rows.Scan(&id, &cmID, &cmNo, &source, &contractor, &party, &manager, &n, &total); err != nil {
+		var payments []byte
+		if err := rows.Scan(&id, &cmID, &cmNo, &source, &contractor, &party, &manager, &payments, &n, &total); err != nil {
 			return err
 		}
+		var pos *models.CMPaymentPosition
+		if len(payments) > 0 {
+			if err := json.Unmarshal(payments, &pos); err != nil {
+				return err
+			}
+		}
 		for _, c := range byID[id] {
+			c.CMPayments = pos
 			c.CMContractID, c.CMContractNumber, c.POCount, c.OrderedTotal = cmID, cmNo, n, total
 			c.Source, c.CMContractor, c.CMPartyID, c.CMManagerName = source, contractor, party, manager
 		}
