@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"iag-procurement/backend/internal/models"
 	"iag-procurement/backend/internal/repo"
 )
 
@@ -30,8 +31,10 @@ type govContractData struct {
 	Currency   string      `json:"currency"`
 	Status     string      `json:"status"`
 	// Manager is nil from a Contract Management that does not send one yet.
-	Manager   *string `json:"managerName"`
-	UpdatedAt string  `json:"updatedAt"`
+	Manager *string `json:"managerName"`
+	// Payments is nil from one that does not send them yet, or could not.
+	Payments  *models.CMPaymentPosition `json:"paymentPosition"`
+	UpdatedAt string                    `json:"updatedAt"`
 }
 
 // handleGovContractSynced creates or refreshes the copy. Malformed events are
@@ -95,6 +98,6 @@ func parseGovContract(raw json.RawMessage) (repo.CMContractCopy, bool) {
 		ContractID: strings.TrimSpace(d.ContractID), Number: d.Number, Name: d.Name,
 		Contractor: d.Contractor, PartyID: d.PartyID, StartDate: d.StartDate, EndDate: d.EndDate,
 		Value: value, Currency: d.Currency, Status: d.Status, UpdatedAt: at,
-		ManagerName: d.Manager,
+		ManagerName: d.Manager, Payments: d.Payments,
 	}, true
 }

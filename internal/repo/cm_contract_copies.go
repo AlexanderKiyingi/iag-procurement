@@ -2,12 +2,15 @@ package repo
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"iag-procurement/backend/internal/models"
 )
 
 // Copies of Contract Management's contracts (migration 053).
@@ -40,6 +43,8 @@ type CMContractCopy struct {
 	Status    string
 	// ManagerName is who manages it; nil leaves the copy's as it is.
 	ManagerName *string
+	// Payments is where its payments stand; nil leaves the copy's as they are.
+	Payments *models.CMPaymentPosition
 	// UpdatedAt orders the copies: an older one never overwrites a newer.
 	UpdatedAt time.Time
 }
@@ -131,6 +136,9 @@ func (p *Procurement) UpsertCMContractCopy(ctx context.Context, in CMContractCop
 	if err != nil {
 		return "", false, err
 	}
+	if err := storeCMPayments(ctx, tx, id, in.Payments); err != nil {
+		return "", false, err
+	}
 	action := "contract.cm_sync"
 	if !exists {
 		action = "contract.cm_copy"
@@ -141,6 +149,27 @@ func (p *Procurement) UpsertCMContractCopy(ctx context.Context, in CMContractCop
 		return "", false, err
 	}
 	return id, true, tx.Commit(ctx)
+}
+
+// storeCMPayments keeps the newest payment position on a copy. The contract's
+// own updated_at does not move when a payment does, so the position is ordered
+// by its own time.
+func storeCMPayments(ctx context.Context, tx pgx.Tx, id string, pos *models.CMPaymentPosition) error {
+	if pos == nil {
+		return nil
+	}
+	at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(pos.AsOf))
+	if err != nil {
+		return nil // cannot be placed in order; the next one can
+	}
+	raw, err := json.Marshal(pos)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE contracts SET cm_payments = $2::jsonb, cm_payments_at = $3
+		WHERE id::text = $1 AND (cm_payments_at IS NULL OR cm_payments_at <= $3)`, id, string(raw), at.UTC())
+	return err
 }
 
 // RemoveCMContractCopy follows a delete in Contract Management. A copy with
