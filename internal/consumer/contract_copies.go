@@ -29,7 +29,9 @@ type govContractData struct {
 	Value      json.Number `json:"value"`
 	Currency   string      `json:"currency"`
 	Status     string      `json:"status"`
-	UpdatedAt  string      `json:"updatedAt"`
+	// Manager is nil from a Contract Management that does not send one yet.
+	Manager   *string `json:"managerName"`
+	UpdatedAt string  `json:"updatedAt"`
 }
 
 // handleGovContractSynced creates or refreshes the copy. Malformed events are
@@ -93,5 +95,6 @@ func parseGovContract(raw json.RawMessage) (repo.CMContractCopy, bool) {
 		ContractID: strings.TrimSpace(d.ContractID), Number: d.Number, Name: d.Name,
 		Contractor: d.Contractor, PartyID: d.PartyID, StartDate: d.StartDate, EndDate: d.EndDate,
 		Value: value, Currency: d.Currency, Status: d.Status, UpdatedAt: at,
+		ManagerName: d.Manager,
 	}, true
 }

@@ -13,6 +13,8 @@ import (
 
 // Database-backed coverage for migration 053: copies of Contract Management's
 // contracts. Requires TEST_DATABASE_URL.
+func cmText(s string) *string { return &s }
+
 func TestCMContractCopies(t *testing.T) {
 	pool, p := budgetControlPool(t)
 	ctx := context.Background()
@@ -69,6 +71,25 @@ func TestCMContractCopies(t *testing.T) {
 	}
 	if c := get(id); c.Value != 60_000_000 || c.EndDate != "" {
 		t.Fatalf("after newer: value %v end %q (free-text dates are dropped)", c.Value, c.EndDate)
+	}
+	// The contract manager's name follows; an event without one (an older
+	// Contract Management) leaves it, and a blank one clears it.
+	for i, step := range []struct {
+		send *string
+		want string
+	}{{cmText(" Ann Akello "), "Ann Akello"}, {nil, "Ann Akello"}, {cmText(""), ""}, {cmText("Ben Okot"), "Ben Okot"}} {
+		in.ManagerName, in.UpdatedAt = step.send, in.UpdatedAt.Add(time.Minute)
+		if _, _, err := p.UpsertCMContractCopy(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+		if got := get(id).CMManagerName; got != step.want {
+			t.Fatalf("manager step %d = %q, want %q", i, got, step.want)
+		}
+	}
+	first := in
+	first.ContractID, first.Number, first.PartyID = cm+"-B", in.Number+"-B", ""
+	if other, _, err := p.UpsertCMContractCopy(ctx, first); err != nil || get(other).CMManagerName != "Ben Okot" {
+		t.Fatalf("new copy's manager: %v", err)
 	}
 	stale := in
 	stale.Value, stale.UpdatedAt = 1, t0
