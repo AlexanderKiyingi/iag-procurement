@@ -90,6 +90,22 @@ func (m *PlatformAuth) RequireAuth() gin.HandlerFunc {
 	}
 }
 
+// RequireServiceOrPermission lets in another platform service, or a signed-in
+// person holding code. Service tokens carry no procurement permissions, only
+// the fact that they are a service and that the token was made for procurement.
+func (m *PlatformAuth) RequireServiceOrPermission(code string) gin.HandlerFunc {
+	person, perm := m.RequireAuth(), RequirePermission(code)
+	return func(c *gin.Context) {
+		if claims, ok := PlatformClaims(c); ok && claims.IsService() {
+			c.Next()
+			return
+		}
+		if person(c); !c.IsAborted() {
+			perm(c)
+		}
+	}
+}
+
 func (m *PlatformAuth) fromJWT(c *gin.Context) {
 	if m.verifier == nil {
 		apierr.Write(c, http.StatusServiceUnavailable, apierr.CodeServiceUnavailable, "JWT verifier not configured")
@@ -110,7 +126,11 @@ func (m *PlatformAuth) fromJWT(c *gin.Context) {
 }
 
 func setPrincipal(c *gin.Context, userID uuid.UUID, claims *authclient.Claims, perms []string) {
-	c.Set(ctxkeys.UserID, userID)
+	// A service has no user id, so RequireAuth still refuses it everywhere. A
+	// route opens to services only through RequireServiceOrPermission.
+	if !claims.IsService() {
+		c.Set(ctxkeys.UserID, userID)
+	}
 	c.Set(ctxkeys.Claims, claims)
 	c.Set(ctxkeys.Permissions, perms)
 	c.Set(CtxEmail, claims.Email)

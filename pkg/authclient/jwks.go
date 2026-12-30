@@ -23,7 +23,16 @@ type Claims struct {
 	Groups      []string `json:"groups"`
 	Roles       []string `json:"roles"`
 	Permissions []string `json:"permissions"`
+	// PrincipalType is "service" for another platform service, whose name is
+	// then ClientID. Such a token has no user id.
+	PrincipalType string `json:"principal_type"`
+	ClientID      string `json:"client_id"`
 	jwt.RegisteredClaims
+}
+
+// IsService reports whether the caller is another platform service.
+func (c *Claims) IsService() bool {
+	return c != nil && c.PrincipalType == "service" && c.ClientID != ""
 }
 
 type Verifier struct {
@@ -111,6 +120,8 @@ func parseRSAPublicKey(nB64, eB64 string) (*rsa.PublicKey, error) {
 	return &rsa.PublicKey{N: n, E: e}, nil
 }
 
+// Verify checks a token and returns its user id. A service token is valid but
+// has no user: its id is uuid.Nil, and callers must not treat it as a person.
 func (v *Verifier) Verify(tokenString string) (*Claims, uuid.UUID, error) {
 	claims := &Claims{}
 	parseOpts := []jwt.ParserOption{jwt.WithIssuer(v.issuer)}
@@ -142,6 +153,9 @@ func (v *Verifier) Verify(tokenString string) (*Claims, uuid.UUID, error) {
 	}
 	if len(claims.Groups) == 0 && len(claims.Roles) > 0 {
 		claims.Groups = claims.Roles
+	}
+	if claims.IsService() {
+		return claims, uuid.Nil, nil
 	}
 	sub, err := uuid.Parse(claims.Subject)
 	if err != nil {
