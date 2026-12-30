@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,5 +123,55 @@ func TestServiceReceiptReversalRefusedOnceInvoiced(t *testing.T) {
 	var st string
 	if err := p.pool.QueryRow(ctx, `SELECT status FROM grns WHERE id::text = $1`, g.ID).Scan(&st); err != nil || st != "Posted" {
 		t.Fatalf("status after refusal: %q %v", st, err)
+	}
+}
+
+// A posted receipt is final: Finance accrued it and the warehouse took its
+// goods in. It is not un-posted, cancelled or deleted, and what they booked
+// (supplier, order, date, store) does not change. Notes still can, and a
+// form sending the whole record back unchanged still saves.
+func TestPostedReceiptIsFinal(t *testing.T) {
+	p, ctx := testProcurement(t)
+	f := receivedOrder(t, p, ctx, 10, 10)
+	refused := func(what, want string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	upd := func(vendor, po *string, date **time.Time, status, warehouse, notes *string) error {
+		_, err := p.UpdateGrn(ctx, f.grnID, vendor, po, date, nil, status, nil, nil, nil, warehouse, notes, "t")
+		return err
+	}
+	str := func(s string) *string { return &s }
+	refused("un-post", "cannot be un-posted", upd(nil, nil, nil, str("Draft"), nil, nil))
+	refused("cancel", "cannot be un-posted", upd(nil, nil, nil, str("cancelled"), nil, nil))
+	refused("delete", "cannot be deleted", p.DeleteGrn(ctx, f.grnID, "t"))
+	refused("supplier", "supplier", upd(str("00000000-0000-0000-0000-000000000001"), nil, nil, nil, nil, nil))
+	refused("order", "order", upd(nil, str(""), nil, nil, nil, nil))
+	old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	oldp := &old
+	refused("date", "receipt date", upd(nil, nil, &oldp, nil, nil, nil))
+	refused("store", "store", upd(nil, nil, nil, nil, str("SOMEWHERE-ELSE"), nil))
+
+	var vendor, po, wh string
+	var day time.Time
+	if err := p.pool.QueryRow(ctx, `SELECT vendor_id::text, po_id::text, COALESCE(warehouse, ''), received_date FROM grns WHERE id = $1`, f.grnID).
+		Scan(&vendor, &po, &wh, &day); err != nil {
+		t.Fatal(err)
+	}
+	dayp := &day
+	if err := upd(&vendor, &po, &dayp, str("posted"), &wh, str("delivery note 42")); err != nil {
+		t.Fatalf("notes with the rest unchanged: %v", err)
+	}
+	var status, notes string
+	if err := p.pool.QueryRow(ctx, `SELECT status, COALESCE(notes, '') FROM grns WHERE id = $1`, f.grnID).Scan(&status, &notes); err != nil {
+		t.Fatal(err)
+	}
+	if status != "Posted" || notes != "delivery note 42" {
+		t.Fatalf("after notes edit: %s %q", status, notes)
+	}
+	if s := readReceiptState(t, p, ctx, f.p3Fixture); s.qty[0] != 10 || s.spent != 1000 {
+		t.Fatalf("refusals changed the order: %+v", s)
 	}
 }
