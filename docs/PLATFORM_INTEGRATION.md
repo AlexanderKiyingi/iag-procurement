@@ -87,7 +87,7 @@ Emitted atomically with the state change via the procurement outbox; consumed by
 |------------|------|-------------------|
 | `procurement.requisition.approved` / `.rejected` | Requisition reaches a terminal decision | `requisitionId`, `procurementRequisitionId`, `budgetId`, `approvedBy`/`rejectedBy`, `approvedAt`/`rejectedAt` |
 | `procurement.invoice.received` | Vendor invoice captured | `documentRef`, `vendorRef`, `amount`, `currency`, `dueDate`, **`poRef`** (PO id — lets finance clear the GR/IR accrual), `description` |
-| `procurement.grn.posted` | Goods receipt posted | `grn_id`, `po_id`, `vendor_id`, `received_by`, **`amount`** (received value = Σ `grn_lines` qty×unit_price), **`inventory_value`** (the `items.stockable` portion of `amount` — finance capitalises it and expenses the rest), `lines[]` (sku/qty/uom/**unit_price** for warehouse intake and its weighted-average costing) |
+| `procurement.grn.posted` | Goods receipt posted | `grn_id`, `po_id`, `vendor_id`, `received_by`, **`amount`** (received value = Σ `grn_lines` qty×unit_price), **`inventory_value`** (the `items.stockable` portion of `amount` — finance capitalises it and expenses the rest), `lines[]` (sku/qty/uom/**unit_price** for warehouse intake and its weighted-average costing; `stockable` says which side of the split the line was booked to, and is left out when the item is not known) |
 
 > This is the **only** accounting event for a PO delivery. The
 > `warehouse.movement.posted` raised for the same goods is stamped
