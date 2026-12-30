@@ -83,16 +83,11 @@ func TestReceiptIsCheckedAgainstTheOrder(t *testing.T) {
 		t.Fatalf("posting 3 of 2: %v", err)
 	}
 	// Reversing the first receipt makes room, and both reversals are exact.
-	if err := p.DeleteGrn(ctx, g.ID, "t"); err != nil {
-		t.Fatal(err)
-	}
+	undoPosting(t, p, ctx, g.ID)
 	if err := post(d.ID); err != nil {
 		t.Fatal(err)
 	}
-	draft := "Draft"
-	if _, err := p.UpdateGrn(ctx, d.ID, nil, nil, nil, nil, &draft, nil, nil, nil, nil, nil, "t"); err != nil {
-		t.Fatal(err)
-	}
+	undoPosting(t, p, ctx, d.ID)
 	if s := readReceiptState(t, p, ctx, f); s.qty[0] != 0 || s.status != "Approved" || s.spent != 0 || s.committed != 1000 {
 		t.Fatalf("after reversing: %+v", s)
 	}
@@ -177,9 +172,7 @@ func TestRepeatedItemIsReceivedOnOneLine(t *testing.T) {
 	if s := readReceiptState(t, p, ctx, f); s.qty[0] != 10 || s.status != "Received" || s.committed != 0 {
 		t.Fatalf("all in: %+v", s)
 	}
-	if err := p.DeleteGrn(ctx, g.ID, "t"); err != nil {
-		t.Fatal(err)
-	}
+	undoPosting(t, p, ctx, g.ID)
 	if s := readReceiptState(t, p, ctx, f); s.qty[0] != 10 || s.qty[1] != 0 || s.spent != 50 {
 		t.Fatalf("reversed second line: %+v", s)
 	}
@@ -201,9 +194,7 @@ func TestRepeatedItemIsReceivedOnOneLine(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := p.DeleteGrn(ctx, id, "t"); err != nil {
-		t.Fatal(err)
-	}
+	undoPosting(t, p, ctx, id)
 	if s := readReceiptState(t, p, ctx, old); s.qty[0] != 0 || s.qty[1] != 0 {
 		t.Fatalf("old receipt reversed: %+v", s)
 	}
@@ -241,9 +232,7 @@ func TestFreeLineQuantityCounts(t *testing.T) {
 	if _, err := receive(p, ctx, f, "Posted", models.GrnLine{ItemID: f.items[1], Qty: 1}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("free line over: %v", err)
 	}
-	if err := p.DeleteGrn(ctx, g.ID, "t"); err != nil {
-		t.Fatal(err)
-	}
+	undoPosting(t, p, ctx, g.ID)
 	if s := readReceiptState(t, p, ctx, f); s.qty[1] != 0 {
 		t.Fatalf("free line out: %+v", s)
 	}
@@ -319,5 +308,31 @@ func TestReceiptLineMigrationBackfill(t *testing.T) {
 			Scan(&line, &applied); err != nil || line != want.line || applied != want.applied {
 			t.Errorf("%+v: line=%v applied=%v %v", want, line, applied, err)
 		}
+	}
+}
+
+// undoPosting takes a posted receipt off its order and budget with the same
+// step Reverse receipt uses, and leaves it a draft so a test may post it
+// again. Posted receipts can no longer be un-posted or deleted, but the
+// arithmetic these tests check is that undo step's.
+func undoPosting(t *testing.T, p *Procurement, ctx context.Context, id string) {
+	t.Helper()
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var po *string
+	if err := tx.QueryRow(ctx, `SELECT po_id::text FROM grns WHERE id = $1`, id).Scan(&po); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.recognizePOSpendOnReceipt(ctx, tx, &models.Grn{ID: id, PoID: po, Status: GrnReversed}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE grns SET status = 'Draft' WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

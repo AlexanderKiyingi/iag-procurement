@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
@@ -183,10 +184,57 @@ func assertGrnStatusChange(prev string, next *string) error {
 	return nil
 }
 
-// assertGrnDeletable refuses to delete a reversed receipt.
+// undoPostedReceipt says how a posted receipt is undone: by a record of its
+// own that Finance and the warehouse are told about, never by changing or
+// deleting the receipt they already booked.
+const undoPostedReceipt = "reverse it if it was for services, or send the goods back on a supplier return"
+
+// assertGrnDeletable refuses to delete a posted or reversed receipt. Finance
+// accrued a posted receipt and the warehouse took its goods in; deleting it
+// here would leave both booked with nothing behind them.
 func assertGrnDeletable(status string) error {
 	if strings.EqualFold(strings.TrimSpace(status), GrnReversed) {
 		return fmt.Errorf("%w: a reversed receipt is kept for the record and cannot be deleted", ErrConflict)
 	}
+	if grnPosted(status) {
+		return fmt.Errorf("%w: a posted receipt cannot be deleted; %s", ErrConflict, undoPostedReceipt)
+	}
 	return nil
+}
+
+// assertPostedGrnEdit keeps a posted receipt as Finance and the warehouse
+// were told it. It stays Posted, and its supplier, order, receipt date and
+// store do not change; notes and who received it may still be corrected
+// (its lines are locked elsewhere). A value sent back unchanged is not a
+// change: forms send the whole record.
+func assertPostedGrnEdit(prevVendor string, prevPO *string, prevDate *time.Time, prevWarehouse string,
+	vendorID, poID *string, receivedDate **time.Time, status, warehouse *string) error {
+	if status != nil {
+		if c := canonicalGrnStatus(*status); c != "" && c != "Posted" {
+			return fmt.Errorf("%w: a posted receipt cannot be un-posted; %s", ErrConflict, undoPostedReceipt)
+		}
+	}
+	same := func(a, b string) bool { return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b)) }
+	field := ""
+	switch {
+	case vendorID != nil && !same(*vendorID, prevVendor):
+		field = "supplier"
+	case poID != nil && !same(*poID, deref(prevPO)):
+		field = "order"
+	case receivedDate != nil && receiptDay(*receivedDate) != receiptDay(prevDate):
+		field = "receipt date"
+	case warehouse != nil && !same(*warehouse, prevWarehouse):
+		field = "store"
+	}
+	if field != "" {
+		return fmt.Errorf("%w: the %s of a posted receipt cannot be changed; %s, then record it again", ErrConflict, field, undoPostedReceipt)
+	}
+	return nil
+}
+
+func receiptDay(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return t.UTC().Format("2006-01-02")
 }

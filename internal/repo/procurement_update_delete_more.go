@@ -1566,11 +1566,12 @@ func (p *Procurement) UpdateGrn(
 	// receipt that becomes Posted here, or a posted one whose lines change, is
 	// news to warehouse and finance. Re-emitting on a notes edit drafted a second
 	// warehouse intake and a second GR/IR accrual for the same delivery.
-	var prevStatus, prevVendor string
+	var prevStatus, prevVendor, prevWarehouse string
 	var prevPO *string
+	var prevDate *time.Time
 	var prevRecognized bool
-	if err := tx.QueryRow(ctx, `SELECT status, vendor_id::text, po_id::text, budget_recognized FROM grns WHERE id = $1 FOR UPDATE`, id).
-		Scan(&prevStatus, &prevVendor, &prevPO, &prevRecognized); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT status, vendor_id::text, po_id::text, budget_recognized, received_date, COALESCE(warehouse, '') FROM grns WHERE id = $1 FOR UPDATE`, id).
+		Scan(&prevStatus, &prevVendor, &prevPO, &prevRecognized, &prevDate, &prevWarehouse); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
@@ -1580,13 +1581,18 @@ func (p *Procurement) UpdateGrn(
 	if err := assertGrnStatusChange(prevStatus, status); err != nil {
 		return nil, err
 	}
+	if wasPosted {
+		if err := assertPostedGrnEdit(prevVendor, prevPO, prevDate, prevWarehouse, vendorID, poID, receivedDate, status, warehouse); err != nil {
+			return nil, err
+		}
+	}
 
 	// Moving the receipt to another PO: the new PO must be receivable, and a
-	// receipt whose spend is already recognised against the old PO cannot move
-	// (un-post it first), or the reversal would hit the wrong order.
+	// receipt whose spend is already recognised against the old PO cannot move,
+	// or the reversal would hit the wrong order.
 	if poID != nil && strings.TrimSpace(*poID) != deref(prevPO) {
 		if prevRecognized {
-			return nil, fmt.Errorf("%w: receipt is posted against PO %s; un-post it before moving it to another PO", ErrConflict, deref(prevPO))
+			return nil, fmt.Errorf("%w: receipt is posted against PO %s and cannot move to another order; %s", ErrConflict, deref(prevPO), undoPostedReceipt)
 		}
 		if err := p.assertPOReceivable(ctx, tx, *poID); err != nil {
 			return nil, err
@@ -1637,7 +1643,7 @@ func (p *Procurement) UpdateGrn(
 	}
 
 	// Replace received lines when supplied — but not after the receipt's spend
-	// has been recognized (that value is locked in until un-post).
+	// has been recognized (a posted receipt's lines are final).
 	if lines != nil {
 		var alreadyRecognized bool
 		if err := tx.QueryRow(ctx, `SELECT budget_recognized FROM grns WHERE id = $1`, id).Scan(&alreadyRecognized); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 
@@ -220,7 +221,9 @@ func TestSupplierReturnRefusals(t *testing.T) {
 	if s := readReceiptState(t, p, ctx, f.p3Fixture); s.qty[0] != 7 || s.spent != 700 {
 		t.Fatalf("refusals changed the order: %+v", s)
 	}
-	// With only a cancelled return left, the receipt can be un-posted again.
+	// With only a cancelled return left, the return no longer stands in the
+	// way, but a posted receipt is never un-posted: it is reversed or its
+	// goods go back on a return.
 	g2 := receivedOrder(t, p, ctx, 5, 5)
 	c, err := p.CreateSupplierReturn(ctx, SupplierReturnInput{GrnID: g2.grnID, Lines: []SupplierReturnLineInput{{GrnLineID: g2.lineID, Qty: 1, Reason: "damaged"}}}, "a@x")
 	if err != nil {
@@ -229,7 +232,7 @@ func TestSupplierReturnRefusals(t *testing.T) {
 	if _, err := p.CancelSupplierReturn(ctx, c.ID, "a@x"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.UpdateGrn(ctx, g2.grnID, nil, nil, nil, nil, &status, nil, nil, nil, nil, nil, "t"); err != nil {
+	if _, err := p.UpdateGrn(ctx, g2.grnID, nil, nil, nil, nil, &status, nil, nil, nil, nil, nil, "t"); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "cannot be un-posted") {
 		t.Fatalf("un-post with only a cancelled return: %v", err)
 	}
 }
