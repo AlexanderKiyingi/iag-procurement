@@ -1577,6 +1577,9 @@ func (p *Procurement) UpdateGrn(
 		return nil, err
 	}
 	wasPosted := grnPosted(prevStatus)
+	if err := assertGrnStatusChange(prevStatus, status); err != nil {
+		return nil, err
+	}
 
 	// Moving the receipt to another PO: the new PO must be receivable, and a
 	// receipt whose spend is already recognised against the old PO cannot move
@@ -1747,6 +1750,9 @@ func (p *Procurement) DeleteGrn(ctx context.Context, id string, auditUser string
 		if err == pgx.ErrNoRows {
 			return ErrNotFound
 		}
+		return err
+	}
+	if err := assertGrnDeletable(grnStatus); err != nil {
 		return err
 	}
 	// An invoice matched to the receipt, or a supplier return raised from it,

@@ -190,7 +190,27 @@ func attachServiceAcceptance(ctx context.Context, q querier, grns []*models.Grn)
 			g.AcceptedAt = at.UTC().Format(time.RFC3339)
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	// Reversed receipts: who reversed them, when and why (migration 076).
+	rev, err := q.Query(ctx, `
+		SELECT id::text, reversed_by, reversed_at, reversal_reason FROM grns WHERE id::text = ANY($1) AND reversed_at IS NOT NULL`, ids)
+	if err != nil {
+		return err
+	}
+	defer rev.Close()
+	for rev.Next() {
+		var id, by, why string
+		var at time.Time
+		if err := rev.Scan(&id, &by, &at, &why); err != nil {
+			return err
+		}
+		g := byID[id]
+		g.ReversedBy, g.ReversedAt, g.ReversalReason = by, at.UTC().Format(time.RFC3339), why
+	}
+	return rev.Err()
 }
 
 func grnPtrs(in []models.Grn) []*models.Grn {

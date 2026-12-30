@@ -57,6 +57,13 @@ func setControl(t *testing.T, p *Procurement, ctx context.Context, c FinanceBudg
 	if err := p.ApplyFinanceBudgetControl(ctx, c); err != nil {
 		t.Fatalf("apply control %+v: %v", c, err)
 	}
+	// A budget with no entity (every local budget) matches any entity's
+	// entity-wide control, so a control left behind steers later runs' budgets
+	// on the same database (hard stop at 5% refused TestWarnByDefault's
+	// overspend). Remove the test's controls when it ends.
+	t.Cleanup(func() {
+		_, _ = p.pool.Exec(context.Background(), `DELETE FROM budget_controls WHERE entity_id = $1`, c.EntityID)
+	})
 }
 
 // With no Finance control the built-in default is warn: the overspend goes

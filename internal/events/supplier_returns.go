@@ -37,7 +37,17 @@ type ReturnPosted struct {
 	Value, InventoryValue    string
 	Currency, Dept, Quantity string
 	Lines                    []ReturnPostedLine
+	// Kind is "receipt_reversal" when a posted service receipt was reversed
+	// rather than goods sent back: finance labels the journal so, and there
+	// are no lines, so warehouse has nothing to take out.
+	Kind string
+	// Reason is why the receipt was reversed (receipt reversals only).
+	Reason string
 }
+
+// ReturnKindReceiptReversal marks a return.posted that reverses a whole
+// service receipt.
+const ReturnKindReceiptReversal = "receipt_reversal"
 
 // BuildReturnPosted builds the envelope; the partition key is the return id.
 func BuildReturnPosted(r ReturnPosted) (key string, payload []byte, err error) {
@@ -47,6 +57,12 @@ func BuildReturnPosted(r ReturnPosted) (key string, payload []byte, err error) {
 	}
 	if r.InventoryValue != "" {
 		data["inventory_value"] = r.InventoryValue
+	}
+	if r.Kind != "" {
+		data["kind"] = r.Kind
+	}
+	if r.Reason != "" {
+		data["reason"] = r.Reason
 	}
 	if r.Currency != "" {
 		data["currency"] = r.Currency

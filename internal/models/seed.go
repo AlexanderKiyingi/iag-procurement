@@ -350,6 +350,10 @@ type Grn struct {
 	AcceptedAt  string `json:"acceptedAt,omitempty"`
 	ServiceFrom string `json:"serviceFrom,omitempty"`
 	ServiceTo   string `json:"serviceTo,omitempty"`
+	// A reversed service receipt (migration 076): who, when and why.
+	ReversedBy     string `json:"reversedBy,omitempty"`
+	ReversedAt     string `json:"reversedAt,omitempty"`
+	ReversalReason string `json:"reversalReason,omitempty"`
 }
 
 // GrnLine is one received line on a goods receipt; its qty*unitPrice drives
