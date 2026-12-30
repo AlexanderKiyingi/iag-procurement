@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"strconv"
 	"strings"
@@ -117,17 +116,20 @@ func (c *Fleet) before(env fleetEnvelope) bool {
 // fuel request is approved (handlers/fuel_requests.go emitApproved). Numbers
 // arrive as strings, matching the fleet.fuel.recorded shape.
 type fuelRequestApprovedData struct {
-	RequestID  string `json:"requestId"`
-	VehicleID  string `json:"vehicleId"`
-	Status     string `json:"status"`
-	ApprovedBy string `json:"approvedBy"`
-	Litres     string `json:"litres"`
-	EstTotal   string `json:"estTotal"`
-	Currency   string `json:"currency"`
-	Station    string `json:"station"`
-	Requester  string `json:"requester"`
-	Dept       string `json:"dept"`
-	Purpose    string `json:"purpose"`
+	RequestID string `json:"requestId"`
+	// RequestNo and VehiclePlate are what people read. Fleet sends them since
+	// 2026-12; an older event has only the ids, which are never shown.
+	RequestNo    string `json:"requestNo"`
+	VehiclePlate string `json:"vehiclePlate"`
+	Status       string `json:"status"`
+	ApprovedBy   string `json:"approvedBy"`
+	Litres       string `json:"litres"`
+	EstTotal     string `json:"estTotal"`
+	Currency     string `json:"currency"`
+	Station      string `json:"station"`
+	Requester    string `json:"requester"`
+	Dept         string `json:"dept"`
+	Purpose      string `json:"purpose"`
 }
 
 func (c *Fleet) handle(ctx context.Context, raw []byte) error {
@@ -195,7 +197,7 @@ func (c *Fleet) handleFuelRequestApproved(ctx context.Context, eventID string, r
 	title := fuelRequisitionTitle(d)
 	justification := strings.TrimSpace(d.Purpose)
 	if justification == "" {
-		justification = fmt.Sprintf("Fleet fuel request %s approved by %s", originRef, strings.TrimSpace(d.ApprovedBy))
+		justification = strings.TrimSpace("Fleet fuel request "+strings.TrimSpace(d.RequestNo)) + " approved by " + strings.TrimSpace(d.ApprovedBy)
 	}
 
 	row, err := c.repo.ImportProcurementRequest(ctx,
@@ -211,19 +213,23 @@ func (c *Fleet) handleFuelRequestApproved(ctx context.Context, eventID string, r
 	return nil
 }
 
-// fuelRequisitionTitle builds a human requisition title from the fuel-request
-// payload, e.g. "Fuel — 120.00L (VH-001)".
+// fuelRequisitionTitle names the requisition by what people know it by, e.g.
+// "Fuel — 120.00L (UBA 001A, FR-2026-000012)". Never a database id.
 func fuelRequisitionTitle(d fuelRequestApprovedData) string {
-	litres := strings.TrimSpace(d.Litres)
-	veh := strings.TrimSpace(d.VehicleID)
-	switch {
-	case litres != "" && veh != "":
-		return fmt.Sprintf("Fuel — %sL (%s)", litres, veh)
-	case veh != "":
-		return fmt.Sprintf("Fuel — %s", veh)
-	default:
-		return "Fuel request " + strings.TrimSpace(d.RequestID)
+	title := "Fuel"
+	if litres := strings.TrimSpace(d.Litres); litres != "" {
+		title += " — " + litres + "L"
 	}
+	var names []string
+	for _, n := range []string{d.VehiclePlate, d.RequestNo} {
+		if n = strings.TrimSpace(n); n != "" {
+			names = append(names, n)
+		}
+	}
+	if len(names) > 0 {
+		title += " (" + strings.Join(names, ", ") + ")"
+	}
+	return title
 }
 
 type fuelRequestCancelledData struct {
