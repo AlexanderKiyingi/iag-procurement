@@ -11,9 +11,9 @@ func TestFuelRequisitionTitle(t *testing.T) {
 		d    fuelRequestApprovedData
 		want string
 	}{
-		{fuelRequestApprovedData{Litres: "120.00", VehicleID: "VH-1"}, "Fuel — 120.00L (VH-1)"},
-		{fuelRequestApprovedData{VehicleID: "VH-2"}, "Fuel — VH-2"},
-		{fuelRequestApprovedData{RequestID: "FREQ-9"}, "Fuel request FREQ-9"},
+		{fuelRequestApprovedData{RequestID: "9f1c", RequestNo: "FR-2026-000012", VehiclePlate: "UBA 001A", Litres: "120.00"}, "Fuel — 120.00L (UBA 001A, FR-2026-000012)"},
+		{fuelRequestApprovedData{RequestID: "9f1c", RequestNo: "FR-2026-000012"}, "Fuel (FR-2026-000012)"},
+		{fuelRequestApprovedData{RequestID: "9f1c", Litres: "40.00"}, "Fuel — 40.00L"},
 	}
 	for _, c := range cases {
 		if got := fuelRequisitionTitle(c.d); got != c.want {
