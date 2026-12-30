@@ -85,3 +85,29 @@ func TestBuildGrnPostedLineFinanceItemID(t *testing.T) {
 		t.Errorf("unlinked line sent finance_item_id: %v", env.Data.Lines[1])
 	}
 }
+
+// Each line says whether its value went to stock or to expense; a line whose
+// side is not known says nothing.
+func TestBuildGrnPostedLineStockable(t *testing.T) {
+	yes, no := true, false
+	_, body, err := BuildGrnPosted(GrnPosted{GrnID: "g", PoID: "p", Lines: []GrnPostedLine{
+		{SKU: "A", Qty: 1, Stockable: &yes}, {SKU: "B", Qty: 1, Stockable: &no}, {SKU: "C", Qty: 1},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env struct {
+		Data struct {
+			Lines []map[string]any `json:"lines"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := env.Data.Lines[0]["stockable"], env.Data.Lines[1]["stockable"]; a != true || b != false {
+		t.Errorf("stockable = %v, %v; want true, false", a, b)
+	}
+	if v, ok := env.Data.Lines[2]["stockable"]; ok {
+		t.Errorf("unknown line sent stockable = %v", v)
+	}
+}

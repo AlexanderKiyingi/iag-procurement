@@ -112,6 +112,12 @@ type GrnPostedLine struct {
 	// PoLineID is the order line received, so an order with one item on two
 	// lines can be told apart; 0 (left out) for a receipt with no order line.
 	PoLineID int `json:"po_line_id,omitempty"`
+	// Stockable says which side of the receipt this line's value was put on:
+	// true in inventory_value, false in the expense remainder. Warehouse passes
+	// it on when the line turns out to be a fixed asset, so finance takes the
+	// cost out of the account it really went to. nil when the receipt's value
+	// was not worked out from its lines.
+	Stockable *bool `json:"stockable,omitempty"`
 }
 
 // GrnPostedService is one accepted service line.

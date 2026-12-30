@@ -230,6 +230,9 @@ func BuildGrnPosted(g GrnPosted) (key string, payload []byte, err error) {
 			if l.PoLineID > 0 {
 				line["po_line_id"] = l.PoLineID
 			}
+			if l.Stockable != nil {
+				line["stockable"] = *l.Stockable
+			}
 			raw = append(raw, line)
 		}
 		data["lines"] = raw
