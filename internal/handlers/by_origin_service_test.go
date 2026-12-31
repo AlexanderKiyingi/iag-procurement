@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -22,9 +23,10 @@ import (
 )
 
 // The whole router as production mounts it (AUTH_MODE=jwt): fleet's token
-// reaches the lookup by origin and nothing else. There is no database here, so
+// reaches the lookup by origin and nothing else, the CRM's also suppliers and
+// purchase orders. There is no database here, so
 // reaching the handler answers 503.
-func TestServiceTokenReachesOnlyByOrigin(t *testing.T) {
+func TestServiceTokensReachOnlyTheirReads(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -41,18 +43,24 @@ func TestServiceTokenReachesOnlyByOrigin(t *testing.T) {
 	if err := v.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
-		"iss": "iss", "aud": "iag.procurement", "exp": time.Now().Add(time.Hour).Unix(),
-		"sub": "client:iag-fleet", "principal_type": "service", "client_id": "iag-fleet",
-		"permissions": []string{"platform.add_servicecall"},
-	})
-	tok.Header["kid"] = "k"
-	bearer, err := tok.SignedString(key)
-	if err != nil {
-		t.Fatal(err)
+	sign := func(client string) string {
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+			"iss": "iss", "aud": "iag.procurement", "exp": time.Now().Add(time.Hour).Unix(),
+			"sub": "client:" + client, "principal_type": "service", "client_id": client,
+			"permissions": []string{"platform.add_servicecall"},
+		})
+		tok.Header["kid"] = "k"
+		s, err := tok.SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
 	}
+	bearer, crm := sign("iag-fleet"), sign("iag-crm")
 
 	r := gin.New()
+	// The lists read a database this test has none of: past the door, they fail.
+	r.Use(gin.RecoveryWithWriter(io.Discard))
 	NewAPI(Deps{Config: &config.Config{AuthMode: "jwt"}, RBAC: &rbac.Store{},
 		PlatformAuth: middleware.NewPlatformAuth(middleware.PlatformAuthOptions{Mode: "jwt", Verifier: v})}).Mount(r)
 
@@ -72,12 +80,26 @@ func TestServiceTokenReachesOnlyByOrigin(t *testing.T) {
 	if got := do("GET", byOrigin, ""); got != http.StatusUnauthorized {
 		t.Errorf("nobody by origin: %d, want 401", got)
 	}
+	// The CRM's three reads, and only for the CRM.
+	crmReads := map[string]bool{"/api/v1/vendors": true, "/api/v1/purchase-orders": true, "/api/v1/purchase-orders/:id": true}
+	seen := 0
 	for _, rt := range r.Routes() {
 		if rt.Path == byOrigin || len(rt.Path) < 8 || rt.Path[:8] != "/api/v1/" {
 			continue
 		}
+		if rt.Method == "GET" && crmReads[rt.Path] {
+			seen++
+			if got := do(rt.Method, rt.Path, crm); got < 500 {
+				t.Errorf("crm %s: %d, want the handler", rt.Path, got)
+			}
+		} else if got := do(rt.Method, rt.Path, crm); got != http.StatusUnauthorized {
+			t.Errorf("crm %s %s: %d, want 401", rt.Method, rt.Path, got)
+		}
 		if got := do(rt.Method, rt.Path, bearer); got != http.StatusUnauthorized {
 			t.Errorf("service %s %s: %d, want 401", rt.Method, rt.Path, got)
 		}
+	}
+	if seen != len(crmReads) {
+		t.Errorf("%d of the CRM's reads are mounted, want %d", seen, len(crmReads))
 	}
 }

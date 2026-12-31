@@ -112,6 +112,17 @@ func (a *API) Mount(r *gin.Engine) {
 		}
 		v1.GET("/requisitions/by-origin", byOrigin...)
 
+		// The CRM shows suppliers and their orders, read with its own service
+		// login; people need the same permission as every other list.
+		crmRead := []gin.HandlerFunc{middleware.JWTAuth(a.iam), middleware.RequirePermission(rbac.ViewSeed), actingForMiddleware()}
+		if !legacyAuth {
+			crmRead = []gin.HandlerFunc{a.platformAuth.RequireServiceOrPermission(rbac.ViewSeed, "iag-crm"), actingForMiddleware()}
+		}
+		v1.Group("", crmRead...).
+			GET("/vendors", a.listVendors).
+			GET("/purchase-orders", a.listPOs).
+			GET("/purchase-orders/:id", a.getPurchaseOrder)
+
 		sec := v1.Group("")
 		if legacyAuth {
 			sec.Use(middleware.JWTAuth(a.iam))
@@ -150,7 +161,6 @@ func (a *API) Mount(r *gin.Engine) {
 			data.Use(middleware.RequirePermission(rbac.ViewSeed))
 			{
 				data.GET("/seed", a.getSeed)
-				data.GET("/vendors", a.listVendors)
 				data.GET("/items", a.listItems)
 				// Stock items no finance item has claimed, for a person to
 				// resolve (finance owns stock items).
@@ -187,8 +197,6 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/rfqs/:id/quotes", a.listRfqQuotes)
 				data.GET("/rfqs/:id/evaluation", a.getRfqEvaluation)
 				data.GET("/rfqs/:id/scoring", a.getRfqScoring)
-				data.GET("/purchase-orders", a.listPOs)
-				data.GET("/purchase-orders/:id", a.getPurchaseOrder)
 				data.GET("/purchase-orders/:id/approval", a.getPurchaseOrderApproval)
 				data.GET("/orders", a.listPOs)
 				data.GET("/grns", a.listGrns)
