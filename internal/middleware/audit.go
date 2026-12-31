@@ -31,6 +31,8 @@ func RequestAudit(store *auditlog.Store) gin.HandlerFunc {
 		if actor == "anonymous" {
 			if id, ok := UserID(c); ok {
 				actor = id.String()
+			} else if claims, ok := PlatformClaims(c); ok && claims.IsService() {
+				actor = "client:" + claims.ClientID
 			}
 		}
 		path := c.FullPath()

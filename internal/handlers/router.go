@@ -102,6 +102,16 @@ func (a *API) Mount(r *gin.Engine) {
 			v1.POST("/auth/login", a.postLogin)
 		}
 
+		// A service reads the state of the request it sent here: fleet shows it
+		// on a fuel request and waits for it before fuel is given out.
+		byOrigin := []gin.HandlerFunc{a.getRequisitionByOrigin}
+		if legacyAuth {
+			byOrigin = append([]gin.HandlerFunc{middleware.JWTAuth(a.iam), middleware.RequirePermission(rbac.ViewSeed)}, byOrigin...)
+		} else {
+			byOrigin = append([]gin.HandlerFunc{a.platformAuth.RequireServiceOrPermission(rbac.ViewSeed)}, byOrigin...)
+		}
+		v1.GET("/requisitions/by-origin", byOrigin...)
+
 		sec := v1.Group("")
 		if legacyAuth {
 			sec.Use(middleware.JWTAuth(a.iam))
@@ -154,7 +164,6 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/requisitions/approval-tiers", a.listApprovalTiers)
 				data.GET("/purchase-orders/approval-tiers", a.listPOApprovalTiers)
 				data.GET("/admin/approval-tiers/:kind", a.getApprovalTiers)
-				data.GET("/requisitions/by-origin", a.getRequisitionByOrigin)
 				data.GET("/admin/fleet-fuel/backfill", a.fleetFuelBackfill)
 				// Desk-based approval, alongside the amount-band tiers above.
 				data.GET("/requisitions/approval-chains", a.listApprovalChains)
