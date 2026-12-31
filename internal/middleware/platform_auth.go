@@ -8,6 +8,7 @@ package middleware
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/alvor-technologies/iag-platform-go/apierr"
@@ -93,10 +94,11 @@ func (m *PlatformAuth) RequireAuth() gin.HandlerFunc {
 // RequireServiceOrPermission lets in another platform service, or a signed-in
 // person holding code. Service tokens carry no procurement permissions, only
 // the fact that they are a service and that the token was made for procurement.
-func (m *PlatformAuth) RequireServiceOrPermission(code string) gin.HandlerFunc {
+// With clients named, only those services are let in.
+func (m *PlatformAuth) RequireServiceOrPermission(code string, clients ...string) gin.HandlerFunc {
 	person, perm := m.RequireAuth(), RequirePermission(code)
 	return func(c *gin.Context) {
-		if claims, ok := PlatformClaims(c); ok && claims.IsService() {
+		if claims, ok := PlatformClaims(c); ok && claims.IsService() && (len(clients) == 0 || slices.Contains(clients, claims.ClientID)) {
 			c.Next()
 			return
 		}
