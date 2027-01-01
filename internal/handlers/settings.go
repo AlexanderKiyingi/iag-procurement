@@ -184,6 +184,14 @@ func SettingsRegistry(c *config.Config) *settings.Registry {
 			Current:     func() any { return c.InvoicesInFinance },
 		},
 		settings.Setting{
+			Key: "PROCUREMENT_LANDED_COSTS", Group: "Finance", Kind: settings.Bool, Default: "false",
+			Label:       "Add freight, duty and other costs to the value of goods received",
+			Description: "On: landed costs can be recorded and posted. Switch it on only after the Warehouse works out the cost of stock and Finance has chosen its account for landed costs not yet billed.",
+			Critical:    true,
+			ConnectsTo:  "warehouse",
+			Current:     func() any { return c.LandedCosts },
+		},
+		settings.Setting{
 			Key: "PROCUREMENT_BUDGETS_FROM_FINANCE", Group: "Budgets", Kind: settings.Bool, Default: "false",
 			Label:       "Budgets are made in Finance",
 			Description: "On: budgets cannot be created or deleted here. Budgets that come from Finance are always read-only here, whatever this says.",
