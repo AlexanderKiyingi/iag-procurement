@@ -176,6 +176,20 @@ func TestSupplierTaxFields(t *testing.T) {
 		t.Fatalf("unknown supplier: %v", err)
 	}
 
+	t.Run("only finance sets the withholding exemption", func(t *testing.T) {
+		no, other := false, "Alpha Renamed Ltd"
+		if _, err := p.SetVendorTax(ctx, a, VendorTaxChange{LegalName: &other, WithholdingExempt: &yes}, "clerk@x"); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "Finance") {
+			t.Fatalf("change: %v", err)
+		}
+		if got, _ := p.GetVendorCompliance(ctx, a); got.LegalName != legal || got.WithholdingExempt {
+			t.Fatalf("a refused save was kept: %+v", got)
+		}
+		// The app that is live today sends the unchanged value with every save.
+		if _, err := p.SetVendorTax(ctx, a, VendorTaxChange{LegalName: &legal, WithholdingExempt: &no}, "clerk@x"); err != nil {
+			t.Fatalf("unchanged value: %v", err)
+		}
+	})
+
 	t.Run("duplicates are found by tin, then by name", func(t *testing.T) {
 		m, err := p.FindVendorDuplicates(ctx, spaced, c.Name+"")
 		if err != nil || len(m) != 1 || m[0].Match != "tin" || m[0].ID != a {

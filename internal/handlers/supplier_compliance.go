@@ -85,7 +85,8 @@ type putVendorComplianceBody struct {
 }
 
 // PUT /vendors/:id/compliance {legalName?, tin?, vatRegistered?, withholdingExempt?}
-// Fields left out are unchanged. Answers with the compliance view.
+// Fields left out are unchanged. withholdingExempt is set in Finance: a
+// different value is refused with 409. Answers with the compliance view.
 func (a *API) putVendorCompliance(c *gin.Context) {
 	if !a.procurementReady(c) {
 		return
