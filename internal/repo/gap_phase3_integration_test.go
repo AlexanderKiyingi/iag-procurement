@@ -197,12 +197,12 @@ func TestThreeWayMatchAgainstReceipts(t *testing.T) {
 	if wrongCcy.MatchStatus != MatchCurrencyMismatch || !wrongCcy.CurrencyMismatch {
 		t.Fatalf("currency: %+v", wrongCcy)
 	}
-	if _, err := p.ApproveInvoice(ctx, wrongVendor.ID, "boss"); !errors.Is(err, ErrConflict) {
+	if _, err := p.ApproveInvoice(ctx, wrongVendor.ID, "boss", holdsAll); !errors.Is(err, ErrConflict) {
 		t.Fatalf("approve vendor mismatch: %v", err)
 	}
 
 	// Approving one claims the receipt: the others re-match against nothing.
-	if _, err := p.ApproveInvoice(ctx, inv.ID, "boss"); err != nil {
+	if _, err := p.ApproveInvoice(ctx, inv.ID, "boss", holdsAll); err != nil {
 		t.Fatal(err)
 	}
 	again, _ := p.GetInvoice(ctx, near.ID)
@@ -231,7 +231,7 @@ func TestInvoiceApprovalSendsToFinanceAndLocks(t *testing.T) {
 	if n := len(outboxPayloads(t, p, ctx, "procurement.invoice.received", no)); n != 0 {
 		t.Fatalf("invoice.received on create: %d events (D5: approval only)", n)
 	}
-	approved, err := p.ApproveInvoice(ctx, inv.ID, "boss")
+	approved, err := p.ApproveInvoice(ctx, inv.ID, "boss", holdsAll)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +259,7 @@ func TestInvoiceApprovalSendsToFinanceAndLocks(t *testing.T) {
 	if err := p.DeleteInvoice(ctx, inv.ID, "ap"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("delete approved: %v", err)
 	}
-	if _, err := p.ApproveInvoice(ctx, inv.ID, "boss"); !errors.Is(err, ErrConflict) {
+	if _, err := p.ApproveInvoice(ctx, inv.ID, "boss", holdsAll); !errors.Is(err, ErrConflict) {
 		t.Fatalf("approve twice: %v", err)
 	}
 	// PATCH cannot approve.

@@ -3,12 +3,15 @@ package repo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/alvor-technologies/iag-platform-go/approvalchain"
 	"github.com/google/uuid"
+
+	"iag-procurement/backend/internal/models"
 )
 
 func holdsAll(string) bool  { return true }
@@ -243,7 +246,7 @@ func TestOrderFileClosesOnceEverythingIsPaid(t *testing.T) {
 }
 
 func TestPettyCashNeedsThreePeopleAndAReceipt(t *testing.T) {
-	p, ctx := testProcurement(t)
+	p, ctx := outboxProcurement(t)
 	in := PettyCashInput{Dept: "Stores", Supplier: "Shop " + uuid.NewString(), Purpose: "Batteries", Amount: 20_000, SpentOn: time.Now().UTC().AddDate(0, 0, -1)}
 	with := func(change func(*PettyCashInput)) error {
 		x := in
@@ -283,6 +286,13 @@ func TestPettyCashNeedsThreePeopleAndAReceipt(t *testing.T) {
 	}
 	v, err := p.PayPettyCash(ctx, id, "R1", "cat@x")
 	must(t, err)
+	sent := outboxPayloads(t, p, ctx, "procurement.petty_cash.paid", id)
+	if len(sent) != 1 {
+		t.Fatalf("%d events for finance, want one", len(sent))
+	}
+	if d := sent[0]; d["voucher_no"] != v.DocNo || d["receipt_no"] != "R1" || d["currency"] != "UGX" || d["dept"] != v.Dept || d["amount"] != fmt.Sprintf("%.2f", v.Amount) {
+		t.Fatalf("event %v", d)
+	}
 	if v.Status != PettyCashPaid || v.ReceiptNo != "R1" || v.PaidBy != "cat@x" || v.PaidAt == "" {
 		t.Fatalf("%+v", v)
 	}
@@ -293,4 +303,32 @@ func TestPettyCashNeedsThreePeopleAndAReceipt(t *testing.T) {
 	if len(rows) < 2 {
 		t.Fatalf("%d vouchers", len(rows))
 	}
+}
+
+// Large invoices need the permission of the top order band; 0 turns it off.
+func TestLargeInvoicesNeedTheTopApprover(t *testing.T) {
+	p, ctx := testProcurement(t)
+	matched := func(price float64) string {
+		t.Helper()
+		f := p3PO(t, p, ctx, [2]float64{1, price})
+		_, err := receive(p, ctx, f, "Posted", models.GrnLine{ItemID: f.items[0], Qty: 1})
+		must(t, err)
+		inv, err := p.CreateInvoice(ctx, f.vendorID, &f.poID, price, "UGX", nil, nil, "", nil, InvoiceTax{}, "clerk@x")
+		must(t, err)
+		return inv.ID
+	}
+	c := DefaultControls()
+	c.CEOInvoiceFrom = 1000
+	p.SetControls(c)
+	_, err := p.ApproveInvoice(ctx, matched(999), "ap@x", holdsNone)
+	must(t, err)
+	large := matched(1000)
+	_, err = p.ApproveInvoice(ctx, large, "ap@x", holdsNone)
+	wantRefused(t, err, ErrForbidden, "1000 or more must be approved by")
+	_, err = p.ApproveInvoice(ctx, large, "ceo@x", func(code string) bool { return code == "procurement.approve_purchase_order_tier3" })
+	must(t, err)
+	c.CEOInvoiceFrom = 0
+	p.SetControls(c)
+	_, err = p.ApproveInvoice(ctx, matched(5000), "ap@x", holdsNone)
+	must(t, err)
 }

@@ -7,11 +7,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"iag-procurement/backend/internal/events"
 )
 
 // Petty cash (migration 082): small purchases that skip the ten buying steps.
 // One person asks, another approves, a third pays against a receipt. Amounts
-// are in the base currency. This is a register: nothing is posted to Finance.
+// are in the base currency. Paying one tells Finance, which books the expense.
 
 const pettyCashDocNoKey = "petty_cash_vouchers_doc_no_key"
 
@@ -189,6 +191,18 @@ func (p *Procurement) PayPettyCash(ctx context.Context, id, receiptNo, actor str
 			UPDATE petty_cash_vouchers SET status = 'Paid', receipt_no = $2, paid_by = $3, paid_at = NOW() WHERE id::text = $1 RETURNING `+pettyCashCols,
 			id, receiptNo, actor)); err != nil {
 			return err
+		}
+		if p.outbox != nil {
+			key, payload, err := events.BuildPettyCashPaid(events.PettyCashPaid{
+				VoucherID: out.ID, VoucherNo: out.DocNo, Dept: out.Dept, Supplier: out.Supplier, Purpose: out.Purpose,
+				ReceiptNo: out.ReceiptNo, Currency: BaseCurrency(), Amount: money(out.Amount).StringFixed(2),
+			})
+			if err != nil {
+				return err
+			}
+			if err := p.outbox.EnqueueTx(ctx, tx, events.TypePettyCashPaid, key, payload); err != nil {
+				return err
+			}
 		}
 		return p.auditTx(ctx, tx, actor, "pay", id, "petty cash "+v.DocNo+" paid, receipt "+receiptNo)
 	})

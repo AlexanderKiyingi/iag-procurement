@@ -158,7 +158,7 @@ func SettingsRegistry(c *config.Config) *settings.Registry {
 		settings.Setting{
 			Key: "PROCUREMENT_CEO_INVOICE_FROM", Group: "Buying rules", Kind: settings.Decimal, Default: "20000000",
 			Label:       "Invoices of this amount or more are for the CEO",
-			Description: "In the budget currency. Shown on the invoice; it does not stop anyone who may approve invoices.",
+			Description: "In the budget currency. Only someone who may sign the largest purchase orders can approve them. 0 turns the rule off.",
 			Current:     func() any { return ctl().CEOInvoiceFrom },
 		},
 		settings.Setting{

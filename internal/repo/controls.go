@@ -41,8 +41,9 @@ type Controls struct {
 	// RequireAwardApproval refuses an award that is not the approved
 	// recommendation. Env PROCUREMENT_REQUIRE_AWARD_APPROVAL.
 	RequireAwardApproval bool
-	// CEOInvoiceFrom is the invoice amount from which the screens say the CEO
-	// approves; the service does not check it. PettyCashLimit is the largest
+	// CEOInvoiceFrom is the invoice amount from which the approver must also
+	// hold the permission of the top order approval band; 0 asks nothing more.
+	// PettyCashLimit is the largest
 	// petty cash voucher. Both in base currency. Env
 	// PROCUREMENT_CEO_INVOICE_FROM, PROCUREMENT_PETTY_CASH_LIMIT.
 	CEOInvoiceFrom float64

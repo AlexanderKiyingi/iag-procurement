@@ -149,7 +149,7 @@ func TestSupplierSelfServiceLifecycle(t *testing.T) {
 		t.Fatalf("open invoices count against the total: %v", err)
 	}
 	// Outside the approval flow until a buyer accepts it.
-	if _, err := p.ApproveInvoice(ctx, inv.ID, "ap@x"); !errors.Is(err, ErrConflict) {
+	if _, err := p.ApproveInvoice(ctx, inv.ID, "ap@x", holdsAll); !errors.Is(err, ErrConflict) {
 		t.Fatalf("approve before accept: %v", err)
 	}
 	amt := 1.0

@@ -277,7 +277,7 @@ func TestClaimNoteForABookedInvoice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.ApproveInvoice(ctx, inv.ID, "boss@x"); err != nil {
+	if _, err := p.ApproveInvoice(ctx, inv.ID, "boss@x", holdsAll); err != nil {
 		t.Fatal(err)
 	}
 	// A second invoice entered earlier would have matched; now goods go back.
