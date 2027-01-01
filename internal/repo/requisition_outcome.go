@@ -781,20 +781,29 @@ func (p *Procurement) enqueueGrnPosted(ctx context.Context, tx pgx.Tx, g *models
 		valueStr = fmt.Sprintf("%.2f", receivedValue)
 		inventoryStr = fmt.Sprintf("%.2f", inventoryValue)
 	}
-	currency, dept := BaseCurrency(), ""
+	currency, dept, fxRate := BaseCurrency(), "", ""
 	if poID != "" {
 		var poCurrency string
+		var stamped *decimal.Decimal
 		err := tx.QueryRow(ctx, `
 			SELECT COALESCE(po.currency, ''),
-			       COALESCE(NULLIF(btrim(r.dept), ''), NULLIF(btrim(b.dept), ''), '')
+			       COALESCE(NULLIF(btrim(r.dept), ''), NULLIF(btrim(b.dept), ''), ''),
+			       CASE WHEN po.fx_rate_stamped_at IS NOT NULL AND po.fx_rate_to_base > 0 THEN po.fx_rate_to_base END
 			FROM purchase_orders po
 			LEFT JOIN requisitions r ON r.id = po.requisition_id
 			LEFT JOIN budgets b ON b.id = po.budget_id
-			WHERE po.id = $1`, poID).Scan(&poCurrency, &dept)
+			WHERE po.id = $1`, poID).Scan(&poCurrency, &dept, &stamped)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		currency = currencyOrBase(poCurrency)
+		rate, err := p.orderRate(ctx, tx, currency, stamped)
+		if err != nil {
+			return err
+		}
+		if currency != BaseCurrency() && rate.IsPositive() {
+			fxRate = rate.String()
+		}
 	}
 	qtyStr := ""
 	if quantity > 0 {
@@ -803,7 +812,7 @@ func (p *Procurement) enqueueGrnPosted(ctx context.Context, tx pgx.Tx, g *models
 	key, payload, err := events.BuildGrnPosted(events.GrnPosted{
 		GrnID: g.ID, PoID: poID, VendorID: g.VendorID, ReceivedBy: g.ReceivedBy,
 		ReceivedValue: valueStr, InventoryValue: inventoryStr,
-		Currency: currency, Dept: CanonicalDeptCode(dept), Quantity: qtyStr,
+		Currency: currency, FXRateToBase: fxRate, Dept: CanonicalDeptCode(dept), Quantity: qtyStr,
 		Lines: lines, Services: services,
 	})
 	if err != nil {

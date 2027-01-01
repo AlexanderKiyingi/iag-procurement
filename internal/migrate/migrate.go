@@ -175,6 +175,7 @@ func migrationFiles() []string {
 		"078_cm_contract_manager.sql",
 		"079_cm_contract_payments.sql",
 		"080_grn_reversal.sql",
+		"081_landed_costs.sql",
 	}
 }
 

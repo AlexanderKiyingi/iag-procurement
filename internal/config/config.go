@@ -71,6 +71,12 @@ type Config struct {
 	// invoices and supplier-portal submissions are unchanged. Off by default.
 	InvoicesInFinance bool
 
+	// LandedCosts: freight, duty and the like can be added to the value of
+	// goods received (PROCUREMENT_LANDED_COSTS=true). Off by default: the
+	// warehouse must be valuing stock first, and finance must have an account
+	// for costs not billed yet.
+	LandedCosts bool
+
 	// BudgetsFromFinance: budgets are made in Finance; POST and DELETE /budgets
 	// are refused (PROCUREMENT_BUDGETS_FROM_FINANCE).
 	BudgetsFromFinance bool
@@ -243,6 +249,7 @@ func Load() (*Config, error) {
 		LowStockDept:          strings.TrimSpace(os.Getenv("PROCUREMENT_LOW_STOCK_DEPT")),
 		FollowItems:           strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_FOLLOW_ITEMS")), "true"),
 		InvoicesInFinance:     strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_INVOICES_IN_FINANCE")), "true"),
+		LandedCosts:           strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_LANDED_COSTS")), "true"),
 		BudgetsFromFinance:    strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_BUDGETS_FROM_FINANCE")), "true"),
 		UpstreamERP:           strings.TrimSpace(getenv("UPSTREAM_ERP", os.Getenv("ERP_URL"))),
 		DepartmentsFromHR:     strings.EqualFold(strings.TrimSpace(os.Getenv("PROCUREMENT_DEPARTMENTS_FROM_HR")), "true"),

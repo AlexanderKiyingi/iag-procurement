@@ -166,6 +166,9 @@ type GrnPosted struct {
 	// Currency is the PO's currency (base when the PO names none). Finance
 	// defaulted to UGX when it was missing, booking USD receipts as shillings.
 	Currency string
+	// FXRateToBase is what one unit of Currency is worth, a decimal string, or ""
+	// when no rate is known. Warehouse values stock in the base currency with it.
+	FXRateToBase string
 	// Dept is the cost centre the spend belongs to (the requisition's dept, else
 	// the budget's). Sent as both dept and costCenter.
 	Dept string
@@ -208,6 +211,9 @@ func BuildGrnPosted(g GrnPosted) (key string, payload []byte, err error) {
 	}
 	if g.Currency != "" {
 		data["currency"] = g.Currency
+	}
+	if g.FXRateToBase != "" {
+		data["fx_rate_to_base"] = json.Number(g.FXRateToBase)
 	}
 	if g.Dept != "" {
 		data["dept"] = g.Dept

@@ -18,6 +18,7 @@ import (
 const (
 	warehouseStockBelowMinimum = "warehouse.stock.below_minimum"
 	procurementRequested       = "procurement.requested"
+	warehouseLandedCostApplied = "warehouse.landed_cost.applied"
 )
 
 type OperationsConfig struct {
@@ -124,6 +125,12 @@ func (c *Operations) handle(ctx context.Context, raw []byte) error {
 			log.Printf("procurement: low stock raised restock requisition %s (%s)", row.DocNo, row.Title)
 		}
 		return nil
+	case warehouseLandedCostApplied:
+		var o repo.LandedCostOutcome
+		if err := json.Unmarshal(env.Data, &o); err != nil {
+			return err
+		}
+		return c.repo.RecordLandedCostOutcome(ctx, o)
 	case procurementRequested:
 		return c.handleProcurementRequest(ctx, env.ID, env.Source, env.Data)
 	default:

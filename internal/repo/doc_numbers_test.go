@@ -416,6 +416,7 @@ func TestEveryNumberedIndexHasASeries(t *testing.T) {
 		"rfqsDocNoKey": rfqsDocNoKey, "grnsDocNoKey": grnsDocNoKey, "contractsDocNoKey": contractsDocNoKey,
 		"rfqQuotesDocNoKey": rfqQuotesDocNoKey, "paymentsReferenceKey": paymentsReferenceKey,
 		"supplierReturnsDocNoKey": supplierReturnsDocNoKey, "claimNotesDocNoKey": claimNotesDocNoKey,
+		"landedCostsDocNoKey": landedCostsDocNoKey,
 	}
 	seen := 0
 	for _, f := range files {
