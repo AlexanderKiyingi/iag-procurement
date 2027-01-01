@@ -78,6 +78,7 @@ var seriesByIndex = map[string]docSeries{
 	supplierReturnsDocNoKey: {"supplier_returns", "doc_no"},
 	claimNotesDocNoKey:      {"claim_notes", "doc_no"},
 	landedCostsDocNoKey:     {"landed_costs", "doc_no"},
+	pettyCashDocNoKey:       {"petty_cash_vouchers", "doc_no"},
 }
 
 // Series with no unique index: delivery notes and generated invoice numbers.

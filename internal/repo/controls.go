@@ -35,11 +35,24 @@ type Controls struct {
 	// ContractRemindDays are the days before a contract ends on which an
 	// in-app reminder is raised. Env PROCUREMENT_CONTRACT_REMIND_DAYS.
 	ContractRemindDays []int
+	// RequireCashCheck refuses a requisition's approval until Finance has
+	// confirmed the cash for its amount. Env PROCUREMENT_REQUIRE_CASH_CHECK.
+	RequireCashCheck bool
+	// RequireAwardApproval refuses an award that is not the approved
+	// recommendation. Env PROCUREMENT_REQUIRE_AWARD_APPROVAL.
+	RequireAwardApproval bool
+	// CEOInvoiceFrom is the invoice amount from which the screens say the CEO
+	// approves; the service does not check it. PettyCashLimit is the largest
+	// petty cash voucher. Both in base currency. Env
+	// PROCUREMENT_CEO_INVOICE_FROM, PROCUREMENT_PETTY_CASH_LIMIT.
+	CEOInvoiceFrom float64
+	PettyCashLimit float64
 }
 
 // DefaultControls is what an unconfigured service runs with.
 func DefaultControls() Controls {
-	return Controls{MinQuotes: 3, MinQuotesFrom: 5_000_000, RequisitionOveragePct: 10, ContractRemindDays: []int{60, 30}}
+	return Controls{MinQuotes: 3, MinQuotesFrom: 5_000_000, RequisitionOveragePct: 10, ContractRemindDays: []int{60, 30},
+		CEOInvoiceFrom: 20_000_000, PettyCashLimit: 500_000}
 }
 
 // ControlsFromEnv reads the switches and numbers from the environment.
@@ -48,6 +61,14 @@ func ControlsFromEnv() Controls {
 	c.EnforceContractLimits = envTrue("PROCUREMENT_ENFORCE_CONTRACT_LIMITS")
 	c.EnforceMinQuotes = envTrue("PROCUREMENT_ENFORCE_MIN_QUOTES")
 	c.EnforceRequisitionOverage = envTrue("PROCUREMENT_ENFORCE_REQUISITION_OVERAGE")
+	c.RequireCashCheck = envTrue("PROCUREMENT_REQUIRE_CASH_CHECK")
+	c.RequireAwardApproval = envTrue("PROCUREMENT_REQUIRE_AWARD_APPROVAL")
+	if v, err := strconv.ParseFloat(strings.TrimSpace(os.Getenv("PROCUREMENT_CEO_INVOICE_FROM")), 64); err == nil && v >= 0 {
+		c.CEOInvoiceFrom = v
+	}
+	if v, err := strconv.ParseFloat(strings.TrimSpace(os.Getenv("PROCUREMENT_PETTY_CASH_LIMIT")), 64); err == nil && v >= 0 {
+		c.PettyCashLimit = v
+	}
 	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("PROCUREMENT_MIN_QUOTES"))); err == nil && n > 0 {
 		c.MinQuotes = n
 	}

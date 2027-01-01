@@ -908,6 +908,10 @@ func (p *Procurement) AwardRfq(ctx context.Context, rfqID, quoteID, vendorID, ju
 		}
 	}
 
+	if err := p.assertAwardApproved(ctx, tx, st.id, map[string]float64{win.ID: total}); err != nil {
+		return nil, err
+	}
+
 	// The minimum number of quotes, and the requisition's lock before an order
 	// is pointed at it.
 	baseTotal, err := p.baseOf(ctx, tx, money(total), currencyOrBase(win.Currency))

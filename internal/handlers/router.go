@@ -118,8 +118,13 @@ func (a *API) Mount(r *gin.Engine) {
 		if !legacyAuth {
 			crmRead = []gin.HandlerFunc{a.platformAuth.RequireServiceOrPermission(rbac.ViewSeed, "iag-crm"), actingForMiddleware()}
 		}
-		v1.Group("", crmRead...).
-			GET("/vendors", a.listVendors).
+		v1.Group("", crmRead...).GET("/vendors", a.listVendors)
+		// Whoever records goods receipts must see the order being received.
+		orderRead := []gin.HandlerFunc{middleware.JWTAuth(a.iam), middleware.RequireAnyPermission(rbac.ViewSeed, rbac.AddGrn), actingForMiddleware()}
+		if !legacyAuth {
+			orderRead = []gin.HandlerFunc{a.platformAuth.RequireServiceOrAnyPermission([]string{rbac.ViewSeed, rbac.AddGrn}, "iag-crm"), actingForMiddleware()}
+		}
+		v1.Group("", orderRead...).
 			GET("/purchase-orders", a.listPOs).
 			GET("/purchase-orders/:id", a.getPurchaseOrder)
 
@@ -132,6 +137,9 @@ func (a *API) Mount(r *gin.Engine) {
 		sec.Use(actingForMiddleware())
 		{
 			sec.GET("/auth/me", a.getMe)
+
+			// The items an order names, for the same reader as the order.
+			sec.GET("/items", middleware.RequireAnyPermission(rbac.ViewSeed, rbac.AddGrn), a.listItems)
 
 			// The app's own settings (request-email contacts, enabled tabs,
 			// company details, ...): read by anyone signed in, so a requester
@@ -161,7 +169,6 @@ func (a *API) Mount(r *gin.Engine) {
 			data.Use(middleware.RequirePermission(rbac.ViewSeed))
 			{
 				data.GET("/seed", a.getSeed)
-				data.GET("/items", a.listItems)
 				// Stock items no finance item has claimed, for a person to
 				// resolve (finance owns stock items).
 				data.GET("/items/unlinked", a.listUnlinkedItems)
@@ -203,6 +210,7 @@ func (a *API) Mount(r *gin.Engine) {
 				data.GET("/invoices", a.listInvoices)
 				a.supplierReturnReads(data)
 				a.landedCostReads(data)
+				a.buyingProcessReads(data)
 				data.GET("/delivery-notes", a.listDeliveryNotes)
 				data.GET("/contracts", a.listContracts)
 				data.GET("/contracts/:id/lines", a.listContractLines)
@@ -309,6 +317,7 @@ func (a *API) Mount(r *gin.Engine) {
 			mut.POST("/grns/:id/reverse", middleware.RequirePermission(rbac.ChangeGrn), a.reverseGrn)
 			a.supplierReturnWrites(mut)
 			a.landedCostWrites(mut)
+			a.buyingProcessWrites(mut)
 			mut.POST("/invoices", middleware.RequirePermission(rbac.AddInvoice), a.postInvoice)
 			mut.PATCH("/invoices/:id", middleware.RequirePermission(rbac.ChangeInvoice), a.patchInvoice)
 			mut.POST("/invoices/:id/approve", middleware.RequirePermission(rbac.ApproveInvoice), a.approveInvoice)
