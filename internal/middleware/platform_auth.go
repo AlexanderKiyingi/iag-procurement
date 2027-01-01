@@ -96,15 +96,19 @@ func (m *PlatformAuth) RequireAuth() gin.HandlerFunc {
 // the fact that they are a service and that the token was made for procurement.
 // With clients named, only those services are let in.
 func (m *PlatformAuth) RequireServiceOrPermission(code string, clients ...string) gin.HandlerFunc {
-	person, perm := m.RequireAuth(), RequirePermission(code)
+	perm := RequirePermission(code)
 	return func(c *gin.Context) {
 		if claims, ok := PlatformClaims(c); ok && claims.IsService() && (len(clients) == 0 || slices.Contains(clients, claims.ClientID)) {
 			c.Next()
 			return
 		}
-		if person(c); !c.IsAborted() {
-			perm(c)
+		// RequireAuth may not be called from here: it runs the rest of the chain
+		// itself, so the data would be sent before perm could refuse.
+		if _, ok := UserID(c); !ok && AuthMode(c) != "legacy" && AuthMode(c) != "" {
+			apierr.Unauthorized(c, "authentication required")
+			return
 		}
+		perm(c)
 	}
 }
 
