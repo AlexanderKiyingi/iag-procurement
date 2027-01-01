@@ -57,6 +57,15 @@ func TestServiceTokensReachOnlyTheirReads(t *testing.T) {
 		return s
 	}
 	bearer, crm := sign("iag-fleet"), sign("iag-crm")
+	person := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+		"iss": "iss", "aud": "iag.procurement", "exp": time.Now().Add(time.Hour).Unix(),
+		"sub": "11111111-1111-4111-8111-111111111111", "principal_type": "user", "permissions": []string{"procurement.view_own_po"},
+	})
+	person.Header["kid"] = "k"
+	stranger, err := person.SignedString(key)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	r := gin.New()
 	// The lists read a database this test has none of: past the door, they fail.
@@ -82,6 +91,12 @@ func TestServiceTokensReachOnlyTheirReads(t *testing.T) {
 	}
 	// The CRM's three reads, and only for the CRM.
 	crmReads := map[string]bool{"/api/v1/vendors": true, "/api/v1/purchase-orders": true, "/api/v1/purchase-orders/:id": true}
+	// Someone signed in without the permission is refused before anything is read.
+	for _, path := range []string{byOrigin + "?system=fleet&ref=x", "/api/v1/vendors", "/api/v1/purchase-orders", "/api/v1/purchase-orders/x"} {
+		if got := do("GET", path, stranger); got != http.StatusForbidden {
+			t.Errorf("no permission %s: %d, want 403", path, got)
+		}
+	}
 	seen := 0
 	for _, rt := range r.Routes() {
 		if rt.Path == byOrigin || len(rt.Path) < 8 || rt.Path[:8] != "/api/v1/" {
