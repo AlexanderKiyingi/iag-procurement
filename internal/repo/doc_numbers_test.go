@@ -17,6 +17,10 @@ import (
 	"iag-procurement/backend/internal/models"
 )
 
+// numberedRequisition is a requisition number of any year, so tests keep
+// passing after New Year.
+var numberedRequisition = regexp.MustCompile(`^PR-20\d\d-`)
+
 func TestNewDocNoForUsesKampalaYear(t *testing.T) {
 	cases := []struct {
 		name string

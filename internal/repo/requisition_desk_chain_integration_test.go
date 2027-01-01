@@ -372,8 +372,8 @@ func TestDeskQueueShowsOnlyWhatTheActorCanActOn(t *testing.T) {
 				if err := f.scan(ctx, &want, `SELECT doc_no FROM requisitions WHERE id = $1`, reqID); err != nil {
 					t.Fatalf("doc_no: %v", err)
 				}
-				if it.DocNo == "" || it.DocNo != want || !strings.HasPrefix(it.DocNo, "PR-2026-") {
-					t.Errorf("queue docNo = %q, want %q (PR-2026-…)", it.DocNo, want)
+				if it.DocNo == "" || it.DocNo != want || !numberedRequisition.MatchString(it.DocNo) {
+					t.Errorf("queue docNo = %q, want %q (PR-<year>-…)", it.DocNo, want)
 				}
 				return true
 			}
