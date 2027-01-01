@@ -306,6 +306,7 @@ func (p *Procurement) GetVendorCompliance(ctx context.Context, vendorID string) 
 }
 
 // VendorTaxChange is a partial update of the tax fields; nil means no change.
+// WithholdingExempt is read-only: a different value is refused.
 type VendorTaxChange struct {
 	LegalName         *string
 	TIN               *string
@@ -347,16 +348,16 @@ func (p *Procurement) SetVendorTax(ctx context.Context, vendorID string, ch Vend
 	}
 	var partyID *string
 	var t events.VendorUpsert
+	var exempt bool
 	err = tx.QueryRow(ctx, `
 		UPDATE vendors SET
 			legal_name = COALESCE($2, legal_name),
 			tin = COALESCE($3, tin),
-			vat_registered = COALESCE($4, vat_registered),
-			withholding_exempt = COALESCE($5, withholding_exempt)
+			vat_registered = COALESCE($4, vat_registered)
 		WHERE id::text = $1
-		RETURNING party_id::text, name, category, email, phone, country, status`,
-		vendorID, ch.LegalName, ch.TIN, ch.VATRegistered, ch.WithholdingExempt).
-		Scan(&partyID, &t.Name, &t.Category, &t.Email, &t.Phone, &t.Country, &t.Status)
+		RETURNING party_id::text, name, category, email, phone, country, status, withholding_exempt`,
+		vendorID, ch.LegalName, ch.TIN, ch.VATRegistered).
+		Scan(&partyID, &t.Name, &t.Category, &t.Email, &t.Phone, &t.Country, &t.Status, &exempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -366,6 +367,11 @@ func (p *Procurement) SetVendorTax(ctx context.Context, vendorID string, ch Vend
 	}
 	if err != nil {
 		return nil, err
+	}
+	// Finance owns the exemption. The unchanged value is let through: older
+	// copies of the app send it with every save.
+	if ch.WithholdingExempt != nil && *ch.WithholdingExempt != exempt {
+		return nil, fmt.Errorf("%w: Finance sets whether withholding tax applies to a supplier", ErrConflict)
 	}
 	// The audit line names what changed, not the number itself.
 	if _, err := tx.Exec(ctx, `INSERT INTO audit_entries (username, action, target, detail) VALUES ($1,'update',$2,'supplier tax details changed')`,
