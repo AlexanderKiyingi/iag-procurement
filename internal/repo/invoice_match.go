@@ -327,12 +327,17 @@ func (p *Procurement) enqueueInvoiceReceived(ctx context.Context, tx pgx.Tx, inv
 	if inv.InvoiceNo != nil && strings.TrimSpace(*inv.InvoiceNo) != "" {
 		docRef = strings.TrimSpace(*inv.InvoiceNo)
 	}
-	var due *time.Time
-	for _, d := range []string{inv.DueDate, inv.InvoiceDate} {
-		if t, err := time.Parse("2006-01-02", d); err == nil {
-			due = &t
-			break
+	day := func(d string) *time.Time {
+		t, err := time.Parse("2006-01-02", d)
+		if err != nil {
+			return nil
 		}
+		return &t
+	}
+	due, invoiced := day(inv.DueDate), day(inv.InvoiceDate)
+	given := due != nil
+	if !given {
+		due = invoiced
 	}
 	poRef := ""
 	if inv.PoID != nil {
@@ -378,7 +383,7 @@ func (p *Procurement) enqueueInvoiceReceived(ctx context.Context, tx pgx.Tx, inv
 	key, payload, err := events.BuildInvoiceReceived(events.InvoiceReceived{
 		DocumentRef: docRef, VendorRef: inv.VendorID, PartyID: partyID,
 		Amount: fmt.Sprintf("%.2f", inv.Amount), Currency: currencyOrBase(inv.Currency),
-		PoRef: poRef, DueDate: due, Dept: CanonicalDeptCode(dept),
+		PoRef: poRef, DueDate: due, DueDateGiven: given, InvoiceDate: invoiced, Dept: CanonicalDeptCode(dept),
 		VatAmount: vat, TaxCode: strings.TrimSpace(inv.TaxCode), Quantity: qty,
 		EfrisNumber: strings.TrimSpace(inv.EfrisNumber),
 	})

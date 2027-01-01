@@ -75,6 +75,11 @@ type InvoiceReceived struct {
 	Amount, Currency string
 	PoRef            string
 	DueDate          *time.Time
+	// DueDateGiven is false when DueDate is only the invoice date standing in
+	// for one nobody gave; finance then works it out from the supplier's terms,
+	// counting from InvoiceDate.
+	DueDateGiven bool
+	InvoiceDate  *time.Time
 	// Dept is the cost centre (requisition dept, else budget dept). Sent as
 	// both dept and costCenter.
 	Dept string
@@ -100,6 +105,10 @@ func BuildInvoiceReceived(in InvoiceReceived) (key string, payload []byte, err e
 	}
 	if in.DueDate != nil {
 		data["dueDate"] = in.DueDate.Format("2006-01-02")
+		data["dueDateGiven"] = in.DueDateGiven
+	}
+	if in.InvoiceDate != nil {
+		data["invoiceDate"] = in.InvoiceDate.Format("2006-01-02")
 	}
 	// poRef lets iag-finance clear any goods-received (GR/IR) accrual booked for
 	// this PO when the invoice arrives, instead of double-booking the expense.

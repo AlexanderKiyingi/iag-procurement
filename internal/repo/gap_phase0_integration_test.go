@@ -166,7 +166,7 @@ func TestImportedRequisitionOutcomesRouteToTheirOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
-	if !strings.HasPrefix(req.DocNo, "PR-2026-") {
+	if !numberedRequisition.MatchString(req.DocNo) {
 		t.Fatalf("docNo = %q", req.DocNo)
 	}
 	if _, _, err := p.ApproveRequisitionTier(ctx, req.ID, "approver-"+uuid.NewString(), all, ""); err != nil {

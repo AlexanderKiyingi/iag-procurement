@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alvor-technologies/iag-platform-go/uom"
 	"github.com/google/uuid"
@@ -326,5 +327,25 @@ func TestResolveItemLineAppliedUnit(t *testing.T) {
 	u, err := ResolveItemLine(ctx, p.pool, it.ID, 10, "xlb", 100, "purchase")
 	if err != nil || u.BaseUOM != "kg" || u.EnteredUOM != "xlb" || u.BaseQty < 4.535 || u.BaseQty > 4.536 {
 		t.Fatalf("10 xlb: %+v %v", u, err)
+	}
+}
+
+// Finance uses the supplier's terms only when nobody gave a due date.
+func TestInvoiceEventSaysWhetherTheDueDateWasGiven(t *testing.T) {
+	day := time.Date(2026, 9, 12, 0, 0, 0, 0, time.UTC)
+	for _, given := range []bool{true, false} {
+		_, body, err := events.BuildInvoiceReceived(events.InvoiceReceived{DocumentRef: "d", DueDate: &day, DueDateGiven: given, InvoiceDate: &day})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var evt struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(body, &evt); err != nil {
+			t.Fatal(err)
+		}
+		if evt.Data["dueDateGiven"] != given || evt.Data["invoiceDate"] != "2026-09-12" || evt.Data["dueDate"] != "2026-09-12" {
+			t.Fatalf("given %v: %v", given, evt.Data)
+		}
 	}
 }
