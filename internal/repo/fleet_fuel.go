@@ -19,7 +19,7 @@ import (
 //
 // These two transitions close that loop:
 //
-//	fleet cancels an approved request  -> WithdrawFleetFuelRequisition
+//	fleet cancels an approved request  -> WithdrawFleetRequisition
 //	fleet fulfils it (fuel recorded)   -> SettleFleetFuelRequisition
 //
 // Both release the reservation through applyBudgetCommitment's "rejected"
@@ -65,10 +65,10 @@ func closeDeskChain(ctx context.Context, tx pgx.Tx, reqID string) error {
 	return err
 }
 
-// WithdrawFleetFuelRequisition withdraws the requisition imported for a fuel
-// request fleet cancelled, returning any reservation to the envelope.
+// WithdrawFleetRequisition withdraws the requisition imported for a fuel
+// request or purchase order fleet cancelled, returning any reservation to the envelope.
 // Idempotent: a missing or already-terminal requisition is a no-op (false).
-func (p *Procurement) WithdrawFleetFuelRequisition(ctx context.Context, originRef, actor string) (bool, error) {
+func (p *Procurement) WithdrawFleetRequisition(ctx context.Context, originRef, actor string) (bool, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -99,7 +99,7 @@ func (p *Procurement) WithdrawFleetFuelRequisition(ctx context.Context, originRe
 	if err := closeDeskChain(ctx, tx, id); err != nil {
 		return false, err
 	}
-	detail := fmt.Sprintf("fleet cancelled fuel request %s (was %s)", originRef, req.Status)
+	detail := fmt.Sprintf("fleet cancelled its request (was %s)", req.Status)
 	if err := p.auditTx(ctx, tx, actorOrFleet(actor), "procurement.request.withdraw", id, detail); err != nil {
 		return false, err
 	}

@@ -29,6 +29,11 @@ const (
 	// fuelRequestSnapshot is one past fuel request in its final state, sent
 	// when fleet's history is republished (POST /admin/fuel-requests/republish).
 	fuelRequestSnapshot = "fleet.fuel.request_snapshot"
+	// A purchase order Fleet's own department approved. It becomes a
+	// requisition like any other, so this service's desks sign for the amount;
+	// fleet reads the decision back. Cancelled withdraws it.
+	purchaseOrderApproved  = "fleet.purchase_order.approved"
+	purchaseOrderCancelled = "fleet.purchase_order.cancelled"
 )
 
 // fleetFuelDefaultDept is where a fuel request with no requesting department is
@@ -152,6 +157,10 @@ func (c *Fleet) handle(ctx context.Context, raw []byte) error {
 		return c.handleFuelRequestCancelled(ctx, env.Data)
 	case fuelRecorded:
 		return c.handleFuelRecorded(ctx, env.Data)
+	case purchaseOrderApproved:
+		return c.handlePurchaseOrderApproved(ctx, env.ID, env.Data)
+	case purchaseOrderCancelled:
+		return c.handlePurchaseOrderCancelled(ctx, env.Data)
 	default:
 		return nil
 	}
@@ -232,6 +241,110 @@ func fuelRequisitionTitle(d fuelRequestApprovedData) string {
 	return title
 }
 
+// purchaseOrderData mirrors fleet's handlers/purchase_orders.go send.
+type purchaseOrderData struct {
+	OrderID      string `json:"orderId"`
+	Reference    string `json:"reference"`
+	Supplier     string `json:"supplier"`
+	Part         string `json:"part"`
+	Quantity     string `json:"quantity"`
+	UnitCost     string `json:"unitCost"`
+	Total        string `json:"total"`
+	Currency     string `json:"currency"`
+	Dept         string `json:"dept"`
+	ExpectedDate string `json:"expectedDate"`
+	ApprovedBy   string `json:"approvedBy"`
+	Notes        string `json:"notes"`
+}
+
+// handlePurchaseOrderApproved imports an order Fleet approved as a "Pending
+// Approval" requisition, once per order.
+func (c *Fleet) handlePurchaseOrderApproved(ctx context.Context, eventID string, raw json.RawMessage) error {
+	var d purchaseOrderData
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return err
+	}
+	ref, part := strings.TrimSpace(d.OrderID), strings.TrimSpace(d.Part)
+	qty := parseNum(d.Quantity)
+	if ref == "" || part == "" || !(qty > 0) {
+		log.Printf("procurement fleet: dropping purchase_order.approved without an order, a part or a quantity (event=%s)", eventID)
+		return nil
+	}
+	dept := strings.TrimSpace(d.Dept)
+	if dept == "" {
+		dept = fleetFuelDefaultDept
+	}
+	budgetID, err := c.repo.ResolveBudgetForDept(ctx, dept)
+	if errors.Is(err, repo.ErrNoBudget) {
+		// Kept without one; approval refuses it until procurement sets a budget.
+		log.Printf("procurement: fleet order %s for dept %q has no open budget; importing it unbudgeted", ref, dept)
+		budgetID, err = "", nil
+	}
+	if err != nil {
+		return err
+	}
+	in := repo.InboundRequest{
+		OriginSystem: "fleet", OriginRef: ref, Title: purchaseOrderTitle(d), Dept: dept,
+		Requester: strings.TrimSpace(d.ApprovedBy), Total: parseNum(d.Total), Currency: strings.TrimSpace(d.Currency),
+		BudgetID: budgetID, Justification: purchaseOrderReason(d), SourceEventID: eventID,
+		Lines: []repo.RequisitionLineInput{{Description: part, Qty: qty, EstUnitPrice: parseNum(d.UnitCost)}},
+	}
+	if day, err := time.Parse("2006-01-02", strings.TrimSpace(d.ExpectedDate)); err == nil {
+		in.NeededBy = &day
+	}
+	row, err := c.repo.CreateInboundRequest(ctx, in)
+	if errors.Is(err, repo.ErrProcurementRequestExists) {
+		return nil
+	}
+	if errors.Is(err, repo.ErrInvalidArgument) {
+		log.Printf("procurement fleet: order %s refused: %v", ref, err)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	log.Printf("procurement: imported fleet order ref=%s -> %s", ref, row.ID)
+	return nil
+}
+
+// purchaseOrderTitle names the requisition by what people know it by, e.g.
+// "Brake pads × 4 (Fleet order PO-7)". Never a database id.
+func purchaseOrderTitle(d purchaseOrderData) string {
+	title := strings.TrimSpace(d.Part) + " × " + strings.TrimSpace(d.Quantity)
+	if r := strings.TrimSpace(d.Reference); r != "" {
+		return title + " (Fleet order " + r + ")"
+	}
+	return title + " (Fleet order)"
+}
+
+func purchaseOrderReason(d purchaseOrderData) string {
+	out := "Fleet order"
+	if a := strings.TrimSpace(d.ApprovedBy); a != "" {
+		out += " approved in Fleet by " + a
+	}
+	if s := strings.TrimSpace(d.Supplier); s != "" {
+		out += ". Supplier asked for: " + s
+	}
+	if n := strings.TrimSpace(d.Notes); n != "" {
+		out += ". " + n
+	}
+	return out
+}
+
+// handlePurchaseOrderCancelled withdraws the requisition of an order Fleet
+// cancelled. One never imported, or already closed, is a no-op.
+func (c *Fleet) handlePurchaseOrderCancelled(ctx context.Context, raw json.RawMessage) error {
+	var d purchaseOrderData
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return err
+	}
+	if strings.TrimSpace(d.OrderID) == "" {
+		return nil
+	}
+	_, err := c.repo.WithdrawFleetRequisition(ctx, d.OrderID, "")
+	return err
+}
+
 type fuelRequestCancelledData struct {
 	RequestID   string `json:"requestId"`
 	CancelledBy string `json:"cancelledBy"`
@@ -249,7 +362,7 @@ func (c *Fleet) handleFuelRequestCancelled(ctx context.Context, raw json.RawMess
 	if ref == "" {
 		return nil
 	}
-	done, err := c.repo.WithdrawFleetFuelRequisition(ctx, ref, d.CancelledBy)
+	done, err := c.repo.WithdrawFleetRequisition(ctx, ref, d.CancelledBy)
 	if err != nil {
 		return err
 	}

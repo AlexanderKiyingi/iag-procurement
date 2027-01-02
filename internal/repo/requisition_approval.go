@@ -294,7 +294,9 @@ func (p *Procurement) ApproveRequisitionTier(ctx context.Context, id, actor stri
 		// anyone the route already authorised finalises it.
 		finalize = true
 	} else {
-		if !hasPerm(next.RequiredPerm) {
+		if ok, err := p.maySignTier(ctx, tx, tiers, required, next, hasPerm); err != nil {
+			return nil, nil, err
+		} else if !ok {
 			return nil, nil, fmt.Errorf("%w: approving tier %d (%s) requires permission %s", ErrForbidden, next.Tier, next.Label, next.RequiredPerm)
 		}
 		if err := p.insertApprovalRow(ctx, tx, id, next.Tier, actor, "approved", note); err != nil {
@@ -306,6 +308,9 @@ func (p *Procurement) ApproveRequisitionTier(ctx context.Context, id, actor stri
 	}
 
 	if finalize {
+		if err := p.assertWithinLimit(ctx, tx, req.Total, req.Currency); err != nil {
+			return nil, nil, err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE requisitions SET status = 'approved' WHERE id = $1`, id); err != nil {
 			return nil, nil, err
 		}
@@ -420,6 +425,9 @@ func (p *Procurement) RejectRequisitionTiered(ctx context.Context, id, actor str
 // deny-list let drafts, cancelled and returned requisitions through), and one
 // already on a desk chain must finish on it.
 func (p *Procurement) assertTierApprovable(ctx context.Context, tx pgx.Tx, id, status, verb string) error {
+	if err := notWithDepartment(status); err != nil {
+		return err
+	}
 	if !strings.EqualFold(strings.TrimSpace(status), "pending approval") {
 		return fmt.Errorf("%w: requisition is %s and cannot be %s here (only Pending Approval)", ErrInvalidArgument, status, verb)
 	}

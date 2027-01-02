@@ -25,6 +25,9 @@ const (
 	// from what amount each engages. Changing it re-routes every future
 	// approval, so it is deliberately separate from approving anything.
 	ManageApprovalChains = "procurement.manage_approval_chains"
+	// ManageFinanceApprovals is Finance's own right to set approval limits; its
+	// holders set them here too.
+	ManageFinanceApprovals = "finance.manage_approval_chains"
 	// ConfirmMoneyApprovalChains confirms a change someone else made to a
 	// chain that moves money (auth grants it to Finance's senior groups).
 	ConfirmMoneyApprovalChains = "finance.confirm_money_approval_chains"

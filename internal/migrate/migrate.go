@@ -177,6 +177,7 @@ func migrationFiles() []string {
 		"080_grn_reversal.sql",
 		"081_landed_costs.sql",
 		"082_buying_process.sql",
+		"083_approval_limits.sql",
 	}
 }
 

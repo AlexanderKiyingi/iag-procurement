@@ -142,6 +142,11 @@ func (p *Procurement) DecidePettyCash(ctx context.Context, id string, approve bo
 		if need := requiredTiers(tiers, v.Amount); len(need) > 0 && !hasPerm(need[len(need)-1].RequiredPerm) {
 			return refuse(ErrForbidden, "This voucher must be decided by: "+need[len(need)-1].Label+".")
 		}
+		if approve {
+			if err := p.assertWithinLimit(ctx, tx, v.Amount, BaseCurrency()); err != nil {
+				return err
+			}
+		}
 		status, action := PettyCashApproved, "approve"
 		if !approve {
 			status, action = PettyCashRejected, "reject"

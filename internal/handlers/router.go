@@ -111,6 +111,11 @@ func (a *API) Mount(r *gin.Engine) {
 			byOrigin = append([]gin.HandlerFunc{a.platformAuth.RequireServiceOrPermission(rbac.ViewSeed)}, byOrigin...)
 		}
 		v1.GET("/requisitions/by-origin", byOrigin...)
+		// Fleet approves its own orders and fuel, and asks here whether the
+		// person may pass the amount for their department.
+		if !legacyAuth {
+			v1.POST("/approval-limits/check", a.platformAuth.RequireServiceOrPermission(rbac.ManageApprovalChains), a.checkDepartmentLimit)
+		}
 
 		// The CRM shows suppliers and their orders, read with its own service
 		// login; people need the same permission as every other list.
@@ -240,6 +245,19 @@ func (a *API) Mount(r *gin.Engine) {
 			// only: the requisition lands Pending Approval like any other.
 			sec.POST("/requests", middleware.RequirePermission(rbac.RequestPurchase), a.postPurchaseRequest)
 			sec.GET("/requests/mine", middleware.RequireAnyPermission(rbac.RequestPurchase, rbac.AddRequisition), a.listMyPurchaseRequests)
+
+			// The department's own approval of those requests. Who may decide is
+			// the list of limits, so there is no permission to hold.
+			sec.GET("/requests/department", a.listDepartmentRequests)
+			sec.POST("/requests/:id/department-approve", a.approveDepartmentRequest)
+			sec.POST("/requests/:id/department-decline", a.declineDepartmentRequest)
+
+			// How much each person or role may approve. Procurement and Finance
+			// both set it.
+			limits := sec.Group("", middleware.RequireAnyPermission(rbac.ManageApprovalChains, rbac.ManageFinanceApprovals))
+			limits.GET("/approval-limits", a.listApprovalLimits)
+			limits.PUT("/approval-limits", a.putApprovalLimit)
+			limits.DELETE("/approval-limits/:id", a.deleteApprovalLimit)
 
 			mut := sec.Group("")
 			mut.POST("/requisitions", middleware.RequirePermission(rbac.AddRequisition), a.postRequisition)

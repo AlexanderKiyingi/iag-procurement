@@ -452,11 +452,15 @@ func (p *Procurement) openDeskChainTx(
 	ctx context.Context, tx pgx.Tx, requisitionID, chainKey, requester string, skip []approvalchain.DeskKey,
 ) (approvalchain.State, error) {
 	var total float64
+	var reqStatus string
 	if err := tx.QueryRow(ctx,
-		`SELECT total FROM requisitions WHERE id = $1`, requisitionID).Scan(&total); err != nil {
+		`SELECT total, status FROM requisitions WHERE id = $1`, requisitionID).Scan(&total, &reqStatus); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return approvalchain.State{}, ErrNotFound
 		}
+		return approvalchain.State{}, err
+	}
+	if err := notWithDepartment(reqStatus); err != nil {
 		return approvalchain.State{}, err
 	}
 
@@ -593,6 +597,9 @@ func (p *Procurement) applyDeskTransition(
 		return approvalchain.State{}, err
 	}
 
+	if err := notWithDepartment(req.Status); err != nil {
+		return approvalchain.State{}, err
+	}
 	before, err := p.loadDeskStateTx(ctx, tx, requisitionID)
 	if errors.Is(err, ErrNotFound) && openedBy != "" {
 		before, err = p.openDeskChainTx(ctx, tx, requisitionID, ChainRequisition, openedBy, nil)
@@ -642,6 +649,9 @@ func (p *Procurement) applyDeskTransition(
 			// Finance may be one of the desks, so the check is due by the last one.
 			if outcome == "approved" {
 				if err := p.assertCashChecked(ctx, tx, requisitionID, req.Total, req.Currency); err != nil {
+					return approvalchain.State{}, err
+				}
+				if err := p.assertWithinLimit(ctx, tx, req.Total, req.Currency); err != nil {
 					return approvalchain.State{}, err
 				}
 			}
