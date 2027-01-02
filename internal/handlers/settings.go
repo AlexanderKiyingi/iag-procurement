@@ -144,6 +144,30 @@ func SettingsRegistry(c *config.Config) *settings.Registry {
 			Current:     func() any { return ctl().MinQuotesFrom },
 		},
 		settings.Setting{
+			Key: "PROCUREMENT_REQUIRE_CASH_CHECK", Group: "Buying rules", Kind: settings.Bool, Default: "false",
+			Label:       "Requests wait for Finance's cash check",
+			Description: "On: a request cannot be approved until Finance confirms the cash for its amount. Off: the check can be recorded but nothing waits for it.",
+			Current:     func() any { return ctl().RequireCashCheck },
+		},
+		settings.Setting{
+			Key: "PROCUREMENT_REQUIRE_AWARD_APPROVAL", Group: "Buying rules", Kind: settings.Bool, Default: "false",
+			Label:       "Awards need an approved recommendation",
+			Description: "On: only the offer the committee recommended, and an approver approved, can be awarded. Off: a recommendation can be recorded but nothing waits for it.",
+			Current:     func() any { return ctl().RequireAwardApproval },
+		},
+		settings.Setting{
+			Key: "PROCUREMENT_CEO_INVOICE_FROM", Group: "Buying rules", Kind: settings.Decimal, Default: "20000000",
+			Label:       "Invoices of this amount or more are for the CEO",
+			Description: "In the budget currency. Only someone who may sign the largest purchase orders can approve them. 0 turns the rule off.",
+			Current:     func() any { return ctl().CEOInvoiceFrom },
+		},
+		settings.Setting{
+			Key: "PROCUREMENT_PETTY_CASH_LIMIT", Group: "Buying rules", Kind: settings.Decimal, Default: "500000",
+			Label:       "Largest petty cash voucher",
+			Description: "In the budget currency.",
+			Current:     func() any { return ctl().PettyCashLimit },
+		},
+		settings.Setting{
 			Key: "PROCUREMENT_ENFORCE_REQUISITION_OVERAGE", Group: "Buying rules", Kind: settings.Bool, Default: "false",
 			Label:       "Refuse orders far above their requisition",
 			Description: "On: orders that take a requisition's total past the allowed overage are refused. Off: only a warning.",

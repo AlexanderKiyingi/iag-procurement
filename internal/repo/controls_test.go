@@ -13,7 +13,7 @@ func TestControlsDefaultsAndEnvironment(t *testing.T) {
 	c := ControlsFromEnv()
 	// Decisions E6 and E7: 3 quotes from UGX 5M, 10% over a requisition,
 	// reminders at 60 and 30 days; every refusal off until switched on.
-	want := Controls{MinQuotes: 3, MinQuotesFrom: 5_000_000, RequisitionOveragePct: 10, ContractRemindDays: []int{60, 30}}
+	want := Controls{MinQuotes: 3, MinQuotesFrom: 5_000_000, RequisitionOveragePct: 10, ContractRemindDays: []int{60, 30}, CEOInvoiceFrom: 20_000_000, PettyCashLimit: 500_000}
 	if !reflect.DeepEqual(c, want) {
 		t.Fatalf("defaults = %+v", c)
 	}

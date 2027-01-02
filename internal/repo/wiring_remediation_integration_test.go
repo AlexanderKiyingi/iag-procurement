@@ -197,7 +197,7 @@ func TestInvoiceApprovalVarianceGateAgainstTheDatabase(t *testing.T) {
 		t.Fatalf("create echo = %+v", inv)
 	}
 
-	_, err = p.ApproveInvoice(ctx, inv.ID, "approver")
+	_, err = p.ApproveInvoice(ctx, inv.ID, "approver", holdsAll)
 	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "differs from the received value by 12.0% (tolerance 2%)") {
 		t.Fatalf("12%% over with no resolution: want the variance conflict, got %v", err)
 	}
@@ -212,7 +212,7 @@ func TestInvoiceApprovalVarianceGateAgainstTheDatabase(t *testing.T) {
 	if patched.VarianceResolution != res || patched.DueDate != "2026-10-01" {
 		t.Fatalf("update echo = %+v", patched)
 	}
-	_, err = p.ApproveInvoice(ctx, inv.ID, "approver")
+	_, err = p.ApproveInvoice(ctx, inv.ID, "approver", holdsAll)
 	if !errors.Is(err, ErrConflict) || strings.Contains(err.Error(), "variance resolution") {
 		t.Fatalf("with a resolution the variance gate must step aside for the match check, got %v", err)
 	}
@@ -222,7 +222,7 @@ func TestInvoiceApprovalVarianceGateAgainstTheDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("matched invoice: %v", err)
 	}
-	approved, err := p.ApproveInvoice(ctx, ok.ID, "approver")
+	approved, err := p.ApproveInvoice(ctx, ok.ID, "approver", holdsAll)
 	if err != nil {
 		t.Fatalf("approve matched invoice: %v", err)
 	}

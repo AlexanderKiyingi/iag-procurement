@@ -57,15 +57,19 @@ func TestServiceTokensReachOnlyTheirReads(t *testing.T) {
 		return s
 	}
 	bearer, crm := sign("iag-fleet"), sign("iag-crm")
-	person := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
-		"iss": "iss", "aud": "iag.procurement", "exp": time.Now().Add(time.Hour).Unix(),
-		"sub": "11111111-1111-4111-8111-111111111111", "principal_type": "user", "permissions": []string{"procurement.view_own_po"},
-	})
-	person.Header["kid"] = "k"
-	stranger, err := person.SignedString(key)
-	if err != nil {
-		t.Fatal(err)
+	person := func(permission string) string {
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+			"iss": "iss", "aud": "iag.procurement", "exp": time.Now().Add(time.Hour).Unix(),
+			"sub": "11111111-1111-4111-8111-111111111111", "principal_type": "user", "permissions": []string{permission},
+		})
+		tok.Header["kid"] = "k"
+		s, err := tok.SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
 	}
+	stranger, receiver := person(rbac.ViewOwnPO), person(rbac.AddGrn)
 
 	r := gin.New()
 	// The lists read a database this test has none of: past the door, they fail.
@@ -95,6 +99,13 @@ func TestServiceTokensReachOnlyTheirReads(t *testing.T) {
 	for _, path := range []string{byOrigin + "?system=fleet&ref=x", "/api/v1/vendors", "/api/v1/purchase-orders", "/api/v1/purchase-orders/x"} {
 		if got := do("GET", path, stranger); got != http.StatusForbidden {
 			t.Errorf("no permission %s: %d, want 403", path, got)
+		}
+	}
+	// Whoever records receipts reads the order and its items, not the rest.
+	for path, refused := range map[string]bool{"/api/v1/purchase-orders": false, "/api/v1/purchase-orders/x": false, "/api/v1/items": false,
+		"/api/v1/vendors": true, "/api/v1/budgets": true, "/api/v1/invoices": true, "/api/v1/buying-process": true} {
+		if got := do("GET", path, receiver); (got == http.StatusForbidden) != refused {
+			t.Errorf("receiver %s: %d, refused should be %v", path, got, refused)
 		}
 	}
 	seen := 0

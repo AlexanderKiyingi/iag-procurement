@@ -96,7 +96,13 @@ func (m *PlatformAuth) RequireAuth() gin.HandlerFunc {
 // the fact that they are a service and that the token was made for procurement.
 // With clients named, only those services are let in.
 func (m *PlatformAuth) RequireServiceOrPermission(code string, clients ...string) gin.HandlerFunc {
-	perm := RequirePermission(code)
+	return m.RequireServiceOrAnyPermission([]string{code}, clients...)
+}
+
+// RequireServiceOrAnyPermission is RequireServiceOrPermission for a person
+// holding any one of codes.
+func (m *PlatformAuth) RequireServiceOrAnyPermission(codes []string, clients ...string) gin.HandlerFunc {
+	perm := RequireAnyPermission(codes...)
 	return func(c *gin.Context) {
 		if claims, ok := PlatformClaims(c); ok && claims.IsService() && (len(clients) == 0 || slices.Contains(clients, claims.ClientID)) {
 			c.Next()

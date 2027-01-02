@@ -302,6 +302,14 @@ func (p *Procurement) AwardRfqSplit(ctx context.Context, rfqID string, in SplitA
 		}
 	}
 
+	totals := map[string]float64{}
+	for _, g := range groups {
+		totals[g.quote.ID] = g.total
+	}
+	if err := p.assertAwardApproved(ctx, tx, st.id, totals); err != nil {
+		return nil, err
+	}
+
 	// The minimum quotes, on the whole award.
 	allBase, rated := decimal.Zero, true
 	for _, g := range groups {

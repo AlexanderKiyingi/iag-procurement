@@ -586,7 +586,8 @@ func validateInvoiceTax(amount, vat float64, qty *float64) error {
 // recomputed from live data inside the tx: it must be "Matched", or an amount
 // variance below the received value with a recorded variance resolution.
 // Anything else returns ErrConflict, as does an invoice already approved.
-func (p *Procurement) ApproveInvoice(ctx context.Context, id, auditUser string) (*models.Invoice, error) {
+// hasPerm says what the approver holds, for the CEOInvoiceFrom rule.
+func (p *Procurement) ApproveInvoice(ctx context.Context, id, auditUser string, hasPerm func(string) bool) (*models.Invoice, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return nil, fmt.Errorf("%w: id is required", ErrInvalidArgument)
@@ -620,6 +621,10 @@ func (p *Procurement) ApproveInvoice(ctx context.Context, id, auditUser string) 
 		return nil, fmt.Errorf("%w: invoice %s is %s", ErrConflict, id, status)
 	case strings.ToLower(SupplierSubmittedStatus):
 		return nil, fmt.Errorf("%w: accept the supplier's invoice before approving it", ErrConflict)
+	}
+
+	if err := p.assertMayApproveAmount(ctx, tx, id, hasPerm); err != nil {
+		return nil, err
 	}
 
 	// Covers copies recorded before numbers were checked: the first one
@@ -673,6 +678,35 @@ func (p *Procurement) ApproveInvoice(ctx context.Context, id, auditUser string) 
 		return nil, err
 	}
 	return &out, nil
+}
+
+// assertMayApproveAmount refuses an invoice of CEOInvoiceFrom or more unless the
+// approver holds the permission of the top order approval band.
+func (p *Procurement) assertMayApproveAmount(ctx context.Context, tx pgx.Tx, id string, hasPerm func(string) bool) error {
+	from := money(p.ctl().CEOInvoiceFrom)
+	if !from.IsPositive() {
+		return nil
+	}
+	var amount float64
+	var currency string
+	if err := tx.QueryRow(ctx, `SELECT amount, COALESCE(currency, '') FROM invoices WHERE id::text = $1`, id).Scan(&amount, &currency); err != nil {
+		return err
+	}
+	base, err := p.baseOf(ctx, tx, money(amount), currency)
+	if err != nil {
+		return err
+	}
+	if base.LessThan(from) {
+		return nil
+	}
+	tiers, err := p.poApprovalTiers(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if len(tiers) == 0 || hasPerm(tiers[len(tiers)-1].RequiredPerm) {
+		return nil
+	}
+	return refuse(ErrForbidden, "An invoice of "+BaseCurrency()+" "+from.String()+" or more must be approved by: "+tiers[len(tiers)-1].Label+".")
 }
 
 // invoiceVarianceGate refuses approval when the invoice differs from the

@@ -85,10 +85,10 @@ func TestOldDuplicateCannotBeApprovedTwice(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := p.ApproveInvoice(ctx, ids[0], "boss"); err != nil {
+	if _, err := p.ApproveInvoice(ctx, ids[0], "boss", holdsAll); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.ApproveInvoice(ctx, ids[1], "boss"); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "reject this copy") {
+	if _, err := p.ApproveInvoice(ctx, ids[1], "boss", holdsAll); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "reject this copy") {
 		t.Fatalf("second copy: %v", err)
 	}
 	// The report for production finds them.

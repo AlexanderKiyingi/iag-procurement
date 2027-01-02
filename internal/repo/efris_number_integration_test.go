@@ -30,7 +30,7 @@ func TestInvoiceEfrisNumber(t *testing.T) {
 	if err != nil || got.EfrisNumber != "9999" {
 		t.Fatalf("%+v %v", got, err)
 	}
-	if _, err := p.ApproveInvoice(ctx, inv.ID, "boss@x"); err != nil {
+	if _, err := p.ApproveInvoice(ctx, inv.ID, "boss@x", holdsAll); err != nil {
 		t.Fatal(err)
 	}
 	ev := outboxPayloads(t, p, ctx, "procurement.invoice.received", no)
@@ -48,7 +48,7 @@ func TestInvoiceEfrisNumber(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.ApproveInvoice(ctx, inv2.ID, "boss@x"); err != nil {
+	if _, err := p.ApproveInvoice(ctx, inv2.ID, "boss@x", holdsAll); err != nil {
 		t.Fatal(err)
 	}
 	if ev := outboxPayloads(t, p, ctx, "procurement.invoice.received", no2); len(ev) != 1 || ev[0]["efrisNumber"] != nil {

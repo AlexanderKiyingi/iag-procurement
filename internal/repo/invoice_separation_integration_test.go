@@ -28,10 +28,10 @@ func TestInvoiceNeedsASecondPerson(t *testing.T) {
 	if err != nil || inv.EnteredBy != "Clerk@x" {
 		t.Fatalf("%+v %v", inv, err)
 	}
-	if _, err := p.ApproveInvoice(ctx, inv.ID, " clerk@X"); !errors.Is(err, ErrForbidden) {
+	if _, err := p.ApproveInvoice(ctx, inv.ID, " clerk@X", holdsAll); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("own invoice: %v", err)
 	}
-	if _, err := p.ApproveInvoice(ctx, inv.ID, "boss@x"); err != nil {
+	if _, err := p.ApproveInvoice(ctx, inv.ID, "boss@x", holdsAll); err != nil {
 		t.Fatal(err)
 	}
 
@@ -43,10 +43,10 @@ func TestInvoiceNeedsASecondPerson(t *testing.T) {
 	if acc, err := p.AcceptSupplierInvoice(ctx, sub.ID, "", "buyer@x"); err != nil || acc.EnteredBy != "buyer@x" {
 		t.Fatalf("%+v %v", acc, err)
 	}
-	if _, err := p.ApproveInvoice(ctx, sub.ID, "buyer@x"); !errors.Is(err, ErrForbidden) {
+	if _, err := p.ApproveInvoice(ctx, sub.ID, "buyer@x", holdsAll); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("accepted it: %v", err)
 	}
-	if _, err := p.ApproveInvoice(ctx, sub.ID, "boss@x"); err != nil {
+	if _, err := p.ApproveInvoice(ctx, sub.ID, "boss@x", holdsAll); err != nil {
 		t.Fatal(err)
 	}
 }

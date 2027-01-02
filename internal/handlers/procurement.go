@@ -191,7 +191,7 @@ func (a *API) approveInvoice(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "procurement writes not configured"})
 		return
 	}
-	row, err := a.procurement.ApproveInvoice(c.Request.Context(), strings.TrimSpace(c.Param("id")), authActorEmail(c))
+	row, err := a.procurement.ApproveInvoice(c.Request.Context(), strings.TrimSpace(c.Param("id")), authActorEmail(c), callerHolds(c))
 	if mapProcurementErr(c, err) {
 		return
 	}

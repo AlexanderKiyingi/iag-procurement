@@ -639,6 +639,12 @@ func (p *Procurement) applyDeskTransition(
 		// The stores path issues from stock: no money moves, so nothing is
 		// pre-committed (and nothing was, so a rejection releases nothing).
 		if baseChainKey(after.ChainKey) != ChainMaterialStores {
+			// Finance may be one of the desks, so the check is due by the last one.
+			if outcome == "approved" {
+				if err := p.assertCashChecked(ctx, tx, requisitionID, req.Total, req.Currency); err != nil {
+					return approvalchain.State{}, err
+				}
+			}
 			if err := p.applyBudgetCommitment(
 				ctx, tx, requisitionID, outcome, budgetCommitted, preReleased, req.BudgetID, money(req.Total)); err != nil {
 				return approvalchain.State{}, err

@@ -170,14 +170,14 @@ func TestStandInPurchaseOrderAndInvoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	standIn(t, p, ctx, dep, ap1)
-	if _, err := p.ApproveInvoice(asFor(ctx, dep, ap1), inv.ID, dep); !errors.Is(err, ErrForbidden) {
+	if _, err := p.ApproveInvoice(asFor(ctx, dep, ap1), inv.ID, dep, holdsAll); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("approving for the person who entered it: %v", err)
 	}
-	if _, err := p.ApproveInvoice(asFor(ctx, dep, boss), inv.ID, dep); !errors.Is(err, ErrForbidden) {
+	if _, err := p.ApproveInvoice(asFor(ctx, dep, boss), inv.ID, dep, holdsAll); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("no record: %v", err)
 	}
 	standIn(t, p, ctx, dep, boss)
-	done, err := p.ApproveInvoice(asFor(ctx, dep, boss), inv.ID, dep)
+	done, err := p.ApproveInvoice(asFor(ctx, dep, boss), inv.ID, dep, holdsAll)
 	if err != nil || done.ApprovedBy != dep+" for "+boss {
 		t.Fatalf("invoice: %+v %v", done, err)
 	}

@@ -257,6 +257,10 @@ func (p *Procurement) ApproveRequisitionTier(ctx context.Context, id, actor stri
 		return nil, nil, fmt.Errorf("%w: requester cannot approve their own requisition", ErrForbidden)
 	}
 
+	if err := p.assertCashChecked(ctx, tx, id, req.Total, req.Currency); err != nil {
+		return nil, nil, err
+	}
+
 	tiers, err := p.listApprovalTiersTx(ctx, tx)
 	if err != nil {
 		return nil, nil, err
