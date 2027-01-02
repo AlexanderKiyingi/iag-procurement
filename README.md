@@ -100,6 +100,7 @@ Nothing about who approves is hardcoded; all of it lives in tables an administra
 | Desk chains (desks, order, role patterns, amount thresholds, required perm, project scoping, skippable) | `requisition_approval_desks` | `GET /admin/approval-chains`, `GET /approval-chains/:chain` | `PUT`/`DELETE /admin/approval-chains/:chain`, `POST /admin/approval-chains/reload` |
 | Requisition amount tiers | `requisition_approval_tiers` | `GET /requisitions/approval-tiers` | `PUT /admin/approval-tiers/requisition` |
 | Purchase-order amount tiers | `purchase_order_approval_tiers` | `GET /purchase-orders/approval-tiers` | `PUT /admin/approval-tiers/purchase-order` |
+| Approval limits per person or role (department, procurement) | `approval_limits` | `GET /approval-limits` | `PUT /approval-limits`, `DELETE /approval-limits/:id` |
 
 Tier bodies are `{tiers: [{label, minAmount, requiredPerm}]}`; tiers are renumbered by lower bound, the first must start at 0, and each ceiling is derived from the next floor. The PO approve/reject route accepts any permission named in the PO tier table. One rule is fixed on purpose: a desk that engages from an amount threshold (`min_amount > 0`) can never be skipped, whatever it is called. A permission named in a tier must also exist in, and be granted through, the auth service.
 

@@ -93,6 +93,14 @@ func TestServiceTokensReachOnlyTheirReads(t *testing.T) {
 	if got := do("GET", byOrigin, ""); got != http.StatusUnauthorized {
 		t.Errorf("nobody by origin: %d, want 401", got)
 	}
+	// Fleet asks about a department's limit; a person needs the right to set them.
+	const limitCheck = "/api/v1/approval-limits/check"
+	if got := do("POST", limitCheck, bearer); got != http.StatusServiceUnavailable {
+		t.Errorf("service limit check: %d, want 503 from the handler", got)
+	}
+	if got := do("POST", limitCheck, stranger); got != http.StatusForbidden {
+		t.Errorf("no permission limit check: %d, want 403", got)
+	}
 	// The CRM's three reads, and only for the CRM.
 	crmReads := map[string]bool{"/api/v1/vendors": true, "/api/v1/purchase-orders": true, "/api/v1/purchase-orders/:id": true}
 	// Someone signed in without the permission is refused before anything is read.
@@ -110,7 +118,7 @@ func TestServiceTokensReachOnlyTheirReads(t *testing.T) {
 	}
 	seen := 0
 	for _, rt := range r.Routes() {
-		if rt.Path == byOrigin || len(rt.Path) < 8 || rt.Path[:8] != "/api/v1/" {
+		if rt.Path == byOrigin || rt.Path == limitCheck || len(rt.Path) < 8 || rt.Path[:8] != "/api/v1/" {
 			continue
 		}
 		if rt.Method == "GET" && crmReads[rt.Path] {

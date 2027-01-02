@@ -136,7 +136,7 @@ func (p *Procurement) advanceExistingFleetRequisition(ctx context.Context, id st
 			res.Outcome = BackfillSettled
 		}
 	case "cancelled", "rejected":
-		done, err := p.WithdrawFleetFuelRequisition(ctx, s.RequestID, fleetOrigin)
+		done, err := p.WithdrawFleetRequisition(ctx, s.RequestID, fleetOrigin)
 		if err != nil {
 			return res, err
 		}

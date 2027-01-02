@@ -223,6 +223,11 @@ func (p *Procurement) UpdateRequisition(
 		}
 		return nil, err
 	}
+	if status != nil || strChanged(dept, curDept) {
+		if err := notWithDepartment(curStatus); err != nil {
+			return nil, err
+		}
+	}
 	moneyEdit := floatChanged(total, curTotal) || strChanged(currency, curCurrency) ||
 		strChanged(dept, curDept) || strChanged(budgetID, curBudget)
 	releaseOnClose := false

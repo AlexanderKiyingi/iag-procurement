@@ -135,6 +135,7 @@ func (a *API) postPurchaseRequest(c *gin.Context) {
 		return
 	}
 
+	signer := callerSigner(c)
 	row, err := a.procurement.CreateInboundRequest(c.Request.Context(), repo.InboundRequest{
 		OriginSystem:  origin,
 		OriginRef:     ref,
@@ -148,6 +149,7 @@ func (a *API) postPurchaseRequest(c *gin.Context) {
 		Justification: strings.TrimSpace(body.Justification),
 		NeededBy:      neededBy,
 		Lines:         body.Lines,
+		AskedBy:       &signer,
 	})
 	if errors.Is(err, repo.ErrProcurementRequestExists) {
 		existing, gerr := a.procurement.GetRequisitionByOrigin(c.Request.Context(), origin, ref)
@@ -161,6 +163,9 @@ func (a *API) postPurchaseRequest(c *gin.Context) {
 		return
 	}
 	a.InvalidateSeedCache(c.Request.Context())
+	if row.Status == repo.StatusAwaitingDepartment {
+		a.tellDepartmentAsync(c, row)
+	}
 	c.JSON(http.StatusCreated, row)
 }
 

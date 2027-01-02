@@ -204,7 +204,9 @@ func (p *Procurement) ApprovePurchaseOrder(ctx context.Context, poID, actor stri
 	}
 	finalize := true
 	if next != nil {
-		if !hasPerm(next.RequiredPerm) {
+		if ok, err := p.maySignTier(ctx, tx, tiers, required, next, hasPerm); err != nil {
+			return nil, nil, err
+		} else if !ok {
 			return nil, nil, fmt.Errorf("%w: approving tier %d (%s) requires permission %s", ErrForbidden, next.Tier, next.Label, next.RequiredPerm)
 		}
 		if _, err := tx.Exec(ctx, `
@@ -223,6 +225,9 @@ func (p *Procurement) ApprovePurchaseOrder(ctx context.Context, poID, actor stri
 		detail = fmt.Sprintf("tier %d approved", next.Tier)
 	}
 	if finalize {
+		if err := p.assertWithinLimit(ctx, tx, base, BaseCurrency()); err != nil {
+			return nil, nil, err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE purchase_orders SET status = 'Approved' WHERE id::text = $1`, poID); err != nil {
 			return nil, nil, err
 		}

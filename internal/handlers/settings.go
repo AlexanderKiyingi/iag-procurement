@@ -254,8 +254,8 @@ func SettingsRegistry(c *config.Config) *settings.Registry {
 		// Fleet and Warehouse
 		settings.Setting{
 			Key: "PROCUREMENT_FLEET_FUEL_BRIDGE_ENABLED", Group: "Fleet and Warehouse", Kind: settings.Bool, Default: "false",
-			Label:       "Turn approved fleet fuel requests into requisitions",
-			Description: "Each fuel request Fleet approves becomes a sourcing requisition, once per request.",
+			Label:       "Turn approved Fleet fuel requests and purchase orders into requisitions",
+			Description: "Each fuel request or purchase order Fleet approves becomes a requisition, once each, and Procurement's own desks approve it.",
 			Critical:    true,
 			ConnectsTo:  "fleet",
 			Current:     func() any { return c.FleetFuelBridgeEnabled },

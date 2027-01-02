@@ -683,14 +683,17 @@ func (p *Procurement) ApproveInvoice(ctx context.Context, id, auditUser string, 
 // assertMayApproveAmount refuses an invoice of CEOInvoiceFrom or more unless the
 // approver holds the permission of the top order approval band.
 func (p *Procurement) assertMayApproveAmount(ctx context.Context, tx pgx.Tx, id string, hasPerm func(string) bool) error {
-	from := money(p.ctl().CEOInvoiceFrom)
-	if !from.IsPositive() {
-		return nil
-	}
 	var amount float64
 	var currency string
 	if err := tx.QueryRow(ctx, `SELECT amount, COALESCE(currency, '') FROM invoices WHERE id::text = $1`, id).Scan(&amount, &currency); err != nil {
 		return err
+	}
+	if err := p.assertWithinLimit(ctx, tx, amount, currency); err != nil {
+		return err
+	}
+	from := money(p.ctl().CEOInvoiceFrom)
+	if !from.IsPositive() {
+		return nil
 	}
 	base, err := p.baseOf(ctx, tx, money(amount), currency)
 	if err != nil {

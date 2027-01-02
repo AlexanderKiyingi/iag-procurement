@@ -61,6 +61,10 @@ type InboundRequest struct {
 	SourceEventID string
 	NeededBy      *time.Time
 	Lines         []RequisitionLineInput
+	// AskedBy is the member of staff asking. Their department approves first
+	// when it has approvers; nil for a request another service sent, which has
+	// been approved there.
+	AskedBy *Signer
 }
 
 // CreateInboundRequest stores an inbound request as a "Pending Approval"
@@ -120,6 +124,20 @@ func (p *Procurement) CreateInboundRequest(ctx context.Context, in InboundReques
 	}
 	defer tx.Rollback(ctx)
 
+	waits := false
+	if in.AskedBy != nil {
+		base, err := p.requestBase(ctx, tx, total, currency)
+		if err != nil {
+			return nil, err
+		}
+		if waits, err = p.needsDepartment(ctx, tx, dept, *in.AskedBy, base); err != nil {
+			return nil, err
+		}
+		if waits {
+			status = StatusAwaitingDepartment
+		}
+	}
+
 	var id string
 	docNo, err := insertWithDocNo(ctx, tx, docKindRequisition, now, requisitionsDocNoKey, func(q pgx.Tx, docNo string) error {
 		return q.QueryRow(ctx, `
@@ -144,6 +162,9 @@ func (p *Procurement) CreateInboundRequest(ctx context.Context, in InboundReques
 	}
 
 	detail := fmt.Sprintf("origin=%s ref=%s event=%s total=%.2f %s", originSystem, originRef, strings.TrimSpace(in.SourceEventID), total, currency)
+	if waits {
+		detail += " waiting for its department"
+	}
 	if budgetID == "" {
 		detail += " budget=none (needs a budget before approval)"
 	}

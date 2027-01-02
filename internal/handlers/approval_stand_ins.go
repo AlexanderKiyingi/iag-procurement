@@ -16,6 +16,7 @@ import (
 // signing code checks there is a stand-in record for today.
 func actingForMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		c.Request = c.Request.WithContext(repo.WithSigner(c.Request.Context(), callerSigner(c)))
 		y := strings.TrimSpace(c.Query("onBehalfOf"))
 		if y == "" {
 			y = strings.TrimSpace(c.GetHeader("X-On-Behalf-Of"))
